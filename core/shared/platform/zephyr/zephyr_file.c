@@ -1142,14 +1142,14 @@ os_renameat(os_file_handle old_handle, const char *old_path,
     __wasi_errno_t err;
     int rc;
 
-    err = build_absolute_path_ex(old_handle, abs_old_path,
-                                 sizeof(abs_old_path), old_path, &old_slash);
+    err = build_absolute_path_ex(old_handle, abs_old_path, sizeof(abs_old_path),
+                                 old_path, &old_slash);
     if (err != __WASI_ESUCCESS) {
         return err;
     }
 
-    err = build_absolute_path_ex(new_handle, abs_new_path,
-                                 sizeof(abs_new_path), new_path, &new_slash);
+    err = build_absolute_path_ex(new_handle, abs_new_path, sizeof(abs_new_path),
+                                 new_path, &new_slash);
     if (err != __WASI_ESUCCESS) {
         return err;
     }
