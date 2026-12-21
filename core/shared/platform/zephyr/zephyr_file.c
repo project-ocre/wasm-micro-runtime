@@ -672,6 +672,10 @@ os_readv(os_file_handle handle, const struct __wasi_iovec_t *iov, int iovcnt,
                 continue;
             }
 
+            if (zephyr_wait_fd(handle->raw_fd, POLLIN, -1) != 0) {
+                return convert_errno(errno);
+            }
+
             /* Only use the first buffer. It is allowed to return less than
              * requested, but not to block if there is already some data. */
             total_read = read(handle->raw_fd, iov[i].buf, iov[i].buf_len);
@@ -723,8 +727,11 @@ os_writev(os_file_handle handle, const struct __wasi_ciovec_t *iov, int iovcnt,
                 continue;
             }
 
-            ssize_t bytes_written =
-                write(handle->raw_fd, iov[i].buf, iov[i].buf_len);
+            ssize_t bytes_written = -1;
+            if (zephyr_wait_fd(handle->raw_fd, POLLOUT, -1) == 0) {
+                bytes_written =
+                    write(handle->raw_fd, iov[i].buf, iov[i].buf_len);
+            }
             if (bytes_written < 0) {
                 /* Report what was already written, if any. The error will be
                  * reported on the next call. */

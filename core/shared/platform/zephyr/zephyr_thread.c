@@ -729,27 +729,8 @@ os_sem_unlink(const char *name)
 }
 
 int
-os_blocking_op_init()
+os_usleep(uint32 usec)
 {
-    /* Not implemented */
-    return BHT_ERROR;
-}
-
-void
-os_begin_blocking_op()
-{
-    /* Not implemented */
-}
-
-void
-os_end_blocking_op()
-{
-    /* Not implemented */
-}
-
-int
-os_wakeup_blocking_op(korp_tid tid)
-{
-    /* Not implemented */
-    return BHT_ERROR;
+    k_sleep(K_USEC(usec));
+    return BHT_OK;
 }

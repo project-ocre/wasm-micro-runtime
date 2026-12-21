@@ -181,6 +181,25 @@ os_socket_getbooloption(bh_socket_t socket, int level, int optname,
     return BHT_OK;
 }
 
+/* Get SO_RCVTIMEO or SO_SNDTIMEO in milliseconds, or -1 if there is none */
+static int
+get_timeout_ms(bh_socket_t socket, int optname)
+{
+    struct timeval tv = { 0 };
+    socklen_t tv_len = sizeof(tv);
+
+    if (zsock_getsockopt(socket->fd, SOL_SOCKET, optname, &tv, &tv_len) != 0
+        || (tv.tv_sec == 0 && tv.tv_usec == 0)) {
+        return -1;
+    }
+
+    if (tv.tv_sec >= INT_MAX / 1000) {
+        return INT_MAX;
+    }
+
+    return (int)tv.tv_sec * 1000 + DIV_ROUND_UP((int)tv.tv_usec, 1000);
+}
+
 // Platform API implementation
 int
 os_socket_create(bh_socket_t *sock, bool is_ipv4, bool is_tcp)
@@ -283,6 +302,10 @@ int
 os_socket_accept(bh_socket_t server_sock, bh_socket_t *sock, void *addr,
                  unsigned int *addrlen)
 {
+    if (zephyr_wait_fd(server_sock->fd, POLLIN, -1) != 0) {
+        return BHT_ERROR;
+    }
+
     *sock = BH_MALLOC(sizeof(zephyr_handle));
     if (!*sock) {
         return BHT_ERROR;
@@ -338,6 +361,13 @@ os_socket_recv_from(bh_socket_t socket, void *buf, unsigned int len, int flags,
     socklen_t socklen = sizeof(sock_addr);
     int ret;
 
+    if ((flags & ZSOCK_MSG_DONTWAIT) == 0
+        && zephyr_wait_fd(socket->fd, POLLIN,
+                          get_timeout_ms(socket, SO_RCVTIMEO))
+               != 0) {
+        return BHT_ERROR;
+    }
+
     ret = zsock_recvfrom(socket->fd, buf, len, flags,
                          (struct sockaddr *)&sock_addr, &socklen);
 
@@ -377,6 +407,13 @@ os_socket_send_to(bh_socket_t socket, const void *buf, unsigned int len,
     socklen_t socklen;
 
     (void)bh_sockaddr_to_sockaddr(dest_addr, &addr, &socklen);
+
+    if ((flags & ZSOCK_MSG_DONTWAIT) == 0
+        && zephyr_wait_fd(socket->fd, POLLOUT,
+                          get_timeout_ms(socket, SO_SNDTIMEO))
+               != 0) {
+        return BHT_ERROR;
+    }
 
     return zsock_sendto(socket->fd, buf, len, flags, (struct sockaddr *)&addr,
                         socklen);
@@ -1081,10 +1118,4 @@ os_ioctl(os_file_handle handle, int request, ...)
     // va_end(args);
 
     // return ret;
-}
-
-int
-os_poll(os_poll_file_handle *fds, os_nfds_t nfs, int timeout)
-{
-    return zsock_poll(fds, nfs, timeout);
 }
