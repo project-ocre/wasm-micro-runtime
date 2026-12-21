@@ -2233,7 +2233,7 @@ wasmtime_ssp_poll_oneoff(wasm_exec_env_t exec_env, struct fd_table *curfds,
                     // Proper file descriptor on which we can poll().
                     pfds[i] = (os_poll_file_handle){
 #ifdef BH_PLATFORM_ZEPHYR
-                        .fd = tfd->fd,
+                        .fd = tfd->is_stdio ? tfd->raw_fd : tfd->fd,
 #else
                         .fd = tfd,
 #endif

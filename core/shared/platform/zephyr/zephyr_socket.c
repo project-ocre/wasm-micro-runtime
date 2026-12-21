@@ -181,6 +181,41 @@ os_socket_getbooloption(bh_socket_t socket, int level, int optname,
     return BHT_OK;
 }
 
+/* For poll(): in milliseconds, or -1 if there is no timeout */
+static int
+to_timeout_ms(uint64 timeout_us)
+{
+    if (timeout_us == 0) {
+        return -1;
+    }
+
+    return (int)MIN(DIV_ROUND_UP(timeout_us, 1000), INT_MAX);
+}
+
+static bool
+is_stream_socket(bh_socket_t socket)
+{
+    int type = 0;
+    socklen_t type_len = sizeof(type);
+
+    return zsock_getsockopt(socket->fd, SOL_SOCKET, SO_TYPE, &type, &type_len)
+               == 0
+           && type == SOCK_STREAM;
+}
+
+/* The part of the timeout which is left, or -1 if there is none */
+static int
+remaining_ms(int timeout, int64_t start)
+{
+    int64_t elapsed = k_uptime_get() - start;
+
+    if (timeout < 0) {
+        return -1;
+    }
+
+    return elapsed >= timeout ? 0 : (int)(timeout - elapsed);
+}
+
 // Platform API implementation
 int
 os_socket_create(bh_socket_t *sock, bool is_ipv4, bool is_tcp)
@@ -205,6 +240,8 @@ os_socket_create(bh_socket_t *sock, bool is_ipv4, bool is_tcp)
     (*sock)->is_sock = true;
     (*sock)->is_stdio = false;
     (*sock)->raw_fd = -1;
+    (*sock)->recv_timeout_ms = -1;
+    (*sock)->send_timeout_ms = -1;
 
     if ((*sock)->fd == -1) {
         BH_FREE(*sock);
@@ -270,6 +307,8 @@ os_socket_settimeout(bh_socket_t socket, uint64 timeout_us)
         return BHT_ERROR;
     }
 
+    socket->recv_timeout_ms = to_timeout_ms(timeout_us);
+
     return BHT_OK;
 }
 
@@ -283,12 +322,20 @@ int
 os_socket_accept(bh_socket_t server_sock, bh_socket_t *sock, void *addr,
                  unsigned int *addrlen)
 {
+    bool locked;
+
     *sock = BH_MALLOC(sizeof(zephyr_handle));
     if (!*sock) {
         return BHT_ERROR;
     }
 
+    if (zephyr_wait_and_lock_fd(server_sock->fd, POLLIN, &locked) != 0) {
+        BH_FREE(*sock);
+        return BHT_ERROR;
+    }
+
     (*sock)->fd = zsock_accept(server_sock->fd, addr, addrlen);
+    zephyr_unlock_fd(locked);
 
     if ((*sock)->fd < 0) {
         BH_FREE(*sock);
@@ -298,6 +345,8 @@ os_socket_accept(bh_socket_t server_sock, bh_socket_t *sock, void *addr,
     (*sock)->is_sock = true;
     (*sock)->is_stdio = false;
     (*sock)->raw_fd = -1;
+    (*sock)->recv_timeout_ms = -1;
+    (*sock)->send_timeout_ms = -1;
 
     return BHT_OK;
 }
@@ -336,10 +385,29 @@ os_socket_recv_from(bh_socket_t socket, void *buf, unsigned int len, int flags,
 {
     struct sockaddr_storage sock_addr = { 0 };
     socklen_t socklen = sizeof(sock_addr);
-    int ret;
+    int ret, ready = 0;
+    int64_t start = k_uptime_get();
+    int timeout = -1;
 
-    ret = zsock_recvfrom(socket->fd, buf, len, flags,
-                         (struct sockaddr *)&sock_addr, &socklen);
+    if ((flags & ZSOCK_MSG_DONTWAIT) == 0) {
+        timeout = socket->recv_timeout_ms;
+    }
+
+    do {
+        if ((flags & ZSOCK_MSG_DONTWAIT) == 0) {
+            ready = zephyr_wait_fd(socket->fd, POLLIN,
+                                   remaining_ms(timeout, start));
+            if (ready < 0) {
+                return BHT_ERROR;
+            }
+        }
+
+        socklen = sizeof(sock_addr);
+        ret = zsock_recvfrom(socket->fd, buf, len,
+                             ready > 0 ? flags | ZSOCK_MSG_DONTWAIT : flags,
+                             (struct sockaddr *)&sock_addr, &socklen);
+        /* Wait again if another thread was faster */
+    } while (ret < 0 && ready > 0 && errno == EAGAIN);
 
     if (ret < 0) {
         return BHT_ERROR;
@@ -375,9 +443,42 @@ os_socket_send_to(bh_socket_t socket, const void *buf, unsigned int len,
 {
     struct sockaddr_storage addr = { 0 };
     socklen_t socklen;
+    int64_t start = k_uptime_get();
+    int timeout, ready, ret;
 
     (void)bh_sockaddr_to_sockaddr(dest_addr, &addr, &socklen);
 
+    if ((flags & ZSOCK_MSG_DONTWAIT) == 0) {
+        timeout = socket->send_timeout_ms;
+
+        while (true) {
+            ready = zephyr_wait_fd(socket->fd, POLLOUT,
+                                   remaining_ms(timeout, start));
+            if (ready < 0) {
+                return BHT_ERROR;
+            }
+            /* Datagrams only wait for network buffers, see below */
+            if (ready == 0 || !is_stream_socket(socket)) {
+                break;
+            }
+
+            ret = zsock_sendto(socket->fd, buf, len, flags | ZSOCK_MSG_DONTWAIT,
+                               (struct sockaddr *)&addr, socklen);
+            if (ret >= 0) {
+                return ret;
+            }
+            if (errno == ENOBUFS) {
+                break;
+            }
+            if (errno != EAGAIN) {
+                return BHT_ERROR;
+            }
+            /* Another thread was faster, wait again */
+        }
+    }
+
+    /* poll() does not tell if there are free network buffers. Without them,
+     * this waits, but at most CONFIG_NET_SOCKET_MAX_SEND_WAIT milliseconds. */
     return zsock_sendto(socket->fd, buf, len, flags, (struct sockaddr *)&addr,
                         socklen);
 }
@@ -609,6 +710,9 @@ os_socket_set_send_timeout(bh_socket_t socket, uint64 timeout_us)
         != 0) {
         return BHT_ERROR;
     }
+
+    socket->send_timeout_ms = to_timeout_ms(timeout_us);
+
     return BHT_OK;
 }
 
@@ -638,6 +742,8 @@ os_socket_set_recv_timeout(bh_socket_t socket, uint64 timeout_us)
         != 0) {
         return BHT_ERROR;
     }
+
+    socket->recv_timeout_ms = to_timeout_ms(timeout_us);
 
     return BHT_OK;
 }
@@ -1091,10 +1197,4 @@ os_ioctl(os_file_handle handle, int request, ...)
     // va_end(args);
 
     // return ret;
-}
-
-int
-os_poll(os_poll_file_handle *fds, os_nfds_t nfs, int timeout)
-{
-    return zsock_poll(fds, nfs, timeout);
 }
