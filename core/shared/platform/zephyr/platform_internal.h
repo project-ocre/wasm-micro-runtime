@@ -290,6 +290,25 @@ typedef unsigned int os_nfds_t;
 
 #define FIONREAD ZFD_IOCTL_FIONREAD
 
+/* See zephyr_blocking_op.c */
+#if WASM_DISABLE_WAKEUP_BLOCKING_OP == 0 && WASM_ENABLE_LIBC_WASI != 0 \
+    && defined(CONFIG_ZVFS_EVENTFD)
+#define OS_ENABLE_WAKEUP_BLOCKING_OP
+#endif
+
+/**
+ * Wait until an operation on a Zephyr file descriptor does not block, in a way
+ * that can be interrupted by os_wakeup_blocking_op().
+ *
+ * @param fd the Zephyr file descriptor
+ * @param events POLLIN or POLLOUT
+ * @param timeout timeout in milliseconds, or -1 to wait forever
+ *
+ * @return 0 if the operation can be tried, -1 otherwise and errno is set
+ */
+int
+zephyr_wait_fd(int fd, short events, int timeout);
+
 typedef struct timespec os_timespec;
 
 #ifndef CLOCK_REALTIME
