@@ -30,8 +30,9 @@
  * Then in the WASI implementation layer we can retrieve the file descriptor
  * reference.
  *
- * We also fake the stdin, stdout and stderr file descriptors.
- * We do not handle write on stdin and read on stdin, stdout and stderr.
+ * The stdin, stdout and stderr handles refer to the raw file descriptors given
+ * by the embedder, or to the standard ones of Zephyr by default.
+ * Zephyr does not support reading from its stdin, so it is always at the end.
  */
 
 // No OS API wrapper (Zephyr):
@@ -707,21 +708,21 @@ os_readv(os_file_handle handle, const struct __wasi_iovec_t *iov, int iovcnt,
 {
     ssize_t total_read = 0;
 
-    /* Handle stdio (stdin/stdout/stderr) */
     if (handle->is_stdio) {
-        if (handle->raw_fd >= 0) {
-            /* Use the real OS file descriptor */
-            for (int i = 0; i < iovcnt; i++) {
-                ssize_t bytes_read =
-                    read(handle->raw_fd, iov[i].buf, iov[i].buf_len);
-                if (bytes_read < 0)
-                    return convert_errno(errno);
-                total_read += bytes_read;
-                if ((size_t)bytes_read < iov[i].buf_len)
-                    break;
+        for (int i = 0; i < iovcnt; i++) {
+            if (iov[i].buf_len == 0) {
+                continue;
             }
+
+            /* Only use the first buffer. It is allowed to return less than
+             * requested, but not to block if there is already some data. */
+            total_read = read(handle->raw_fd, iov[i].buf, iov[i].buf_len);
+            if (total_read < 0) {
+                return convert_errno(errno);
+            }
+            break;
         }
-        /* else: no real fd, return 0 bytes (EOF) */
+
         *nread = total_read;
         return __WASI_ESUCCESS;
     }
@@ -758,44 +759,27 @@ os_writev(os_file_handle handle, const struct __wasi_ciovec_t *iov, int iovcnt,
 {
     ssize_t total_written = 0;
 
-    /* Handle stdio (stdin/stdout/stderr) */
     if (handle->is_stdio) {
-        if (handle->raw_fd >= 0) {
-            /* Use the real OS file descriptor */
-            for (int i = 0; i < iovcnt; i++) {
-                ssize_t bytes_written = 0;
-                if (handle->raw_fd == STDOUT_FILENO
-                    || handle->raw_fd == STDERR_FILENO) {
-                    /* Zephyr still does not support write to stdout with
-                     * picolibc. fprintf works. so we use it here. */
-                    fprintf(stdout, "%*s", (int)iov[i].buf_len,
-                            (char *)iov[i].buf);
-
-                    /* fprintf will also sometimes return more bytes than we
-                     * request, so we just bypass here */
-                    bytes_written = iov[i].buf_len;
-                }
-                else {
-                    bytes_written =
-                        write(handle->raw_fd, iov[i].buf, iov[i].buf_len);
-                }
-
-                if (bytes_written < 0)
-                    return convert_errno(errno);
-
-                total_written += bytes_written;
+        for (int i = 0; i < iovcnt; i++) {
+            if (iov[i].buf_len == 0) {
+                continue;
             }
-        }
-        else {
-            /* No real fd: fall back to fwrite on stdout/stderr */
-            FILE *f = (handle->fd == STDERR_FILENO) ? stderr : stdout;
-            for (int i = 0; i < iovcnt; i++) {
-                printf("2222\n");
-                ssize_t bytes_written =
-                    fwrite(iov[i].buf, 1, iov[i].buf_len, f);
-                if (bytes_written < 0)
-                    return convert_errno(-bytes_written);
-                total_written += bytes_written;
+
+            ssize_t bytes_written =
+                write(handle->raw_fd, iov[i].buf, iov[i].buf_len);
+            if (bytes_written < 0) {
+                /* Report what was already written, if any. The error will be
+                 * reported on the next call. */
+                if (total_written > 0) {
+                    break;
+                }
+                return convert_errno(errno);
+            }
+
+            total_written += bytes_written;
+
+            if ((size_t)bytes_written < iov[i].buf_len) {
+                break;
             }
         }
 
@@ -1085,7 +1069,7 @@ os_convert_stdin_handle(os_raw_file_handle raw_stdin)
     handle->fd = STDIN_FILENO;
     handle->is_sock = false;
     handle->is_stdio = true;
-    handle->raw_fd = raw_stdin >= 0 ? raw_stdin : -1;
+    handle->raw_fd = raw_stdin >= 0 ? raw_stdin : STDIN_FILENO;
     return handle;
 }
 
@@ -1099,7 +1083,7 @@ os_convert_stdout_handle(os_raw_file_handle raw_stdout)
     handle->fd = STDOUT_FILENO;
     handle->is_sock = false;
     handle->is_stdio = true;
-    handle->raw_fd = raw_stdout >= 0 ? raw_stdout : -1;
+    handle->raw_fd = raw_stdout >= 0 ? raw_stdout : STDOUT_FILENO;
     return handle;
 }
 
@@ -1113,7 +1097,7 @@ os_convert_stderr_handle(os_raw_file_handle raw_stderr)
     handle->fd = STDERR_FILENO;
     handle->is_sock = false;
     handle->is_stdio = true;
-    handle->raw_fd = raw_stderr >= 0 ? raw_stderr : -1;
+    handle->raw_fd = raw_stderr >= 0 ? raw_stderr : STDERR_FILENO;
     return handle;
 }
 
