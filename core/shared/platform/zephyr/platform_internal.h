@@ -267,7 +267,7 @@ typedef struct zephyr_handle {
             // index
     bool is_sock;  // true if this is a socket
     bool is_stdio; // true if this is a stdio handle (stdin/stdout/stderr)
-    int raw_fd;    // real OS file descriptor for stdio, or -1 if using defaults
+    int raw_fd;    // Zephyr file descriptor used by the stdio handle, or -1
 } zephyr_handle;
 
 typedef struct zephyr_handle *os_file_handle;
