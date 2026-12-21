@@ -49,7 +49,9 @@ os_begin_blocking_op()
 
 void
 os_end_blocking_op()
-{}
+{
+    /* Nothing to do, see os_begin_blocking_op() */
+}
 
 int
 os_wakeup_blocking_op(korp_tid tid)
