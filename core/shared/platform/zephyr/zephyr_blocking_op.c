@@ -219,4 +219,17 @@ zephyr_wait_fd(int fd, short events, int timeout)
     return 0;
 }
 
+int
+zephyr_wait_and_lock_fd(int fd, short events, bool *locked)
+{
+    *locked = false;
+    return 0;
+}
+
+void
+zephyr_unlock_fd(bool locked)
+{
+    /* Never locked */
+}
+
 #endif /* end of OS_ENABLE_WAKEUP_BLOCKING_OP */

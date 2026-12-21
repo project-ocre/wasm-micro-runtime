@@ -734,3 +734,34 @@ os_usleep(uint32 usec)
     k_sleep(K_USEC(usec));
     return BHT_OK;
 }
+
+/* Otherwise, they are in zephyr_blocking_op.c */
+#ifndef OS_ENABLE_WAKEUP_BLOCKING_OP
+
+int
+os_blocking_op_init()
+{
+    /* Not implemented */
+    return BHT_ERROR;
+}
+
+void
+os_begin_blocking_op()
+{
+    /* Not implemented */
+}
+
+void
+os_end_blocking_op()
+{
+    /* Not implemented */
+}
+
+int
+os_wakeup_blocking_op(korp_tid tid)
+{
+    /* Not implemented */
+    return BHT_ERROR;
+}
+
+#endif /* end of OS_ENABLE_WAKEUP_BLOCKING_OP */
