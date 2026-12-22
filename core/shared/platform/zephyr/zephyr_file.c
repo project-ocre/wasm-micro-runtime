@@ -380,7 +380,6 @@ os_open_preopendir(const char *path, os_file_handle *out)
 
 static int
 wasi_flags_to_zephyr(__wasi_oflags_t oflags, __wasi_fdflags_t fd_flags,
-                     __wasi_lookupflags_t lookup_flags,
                      wasi_libc_file_access_mode access_mode)
 {
     int mode = 0;
@@ -389,12 +388,11 @@ wasi_flags_to_zephyr(__wasi_oflags_t oflags, __wasi_fdflags_t fd_flags,
     if ((oflags & __WASI_O_CREAT) != 0) {
         mode |= FS_O_CREATE;
     }
-    if (((oflags & __WASI_O_EXCL) != 0) || ((oflags & __WASI_O_TRUNC) != 0)
-        || ((oflags & __WASI_O_DIRECTORY) != 0)) {
-        /* Zephyr is not POSIX no equivalent for these flags */
-        /* __WASI_O_DIRECTORY: Open shouldn't handle directories */
-        // TODO: log warning
+    if ((oflags & __WASI_O_TRUNC) != 0) {
+        mode |= FS_O_TRUNC;
     }
+    /* __WASI_O_EXCL and __WASI_O_DIRECTORY have no equivalent in Zephyr. They
+     * are handled by os_openat(). */
 
     // Convert file descriptor flags.
     if ((fd_flags & __WASI_FDFLAG_APPEND) != 0) {
@@ -406,13 +404,6 @@ wasi_flags_to_zephyr(__wasi_oflags_t oflags, __wasi_fdflags_t fd_flags,
         || ((fd_flags & __WASI_FDFLAG_NONBLOCK) != 0)) {
         /* Zephyr is not POSIX no equivalent for these flags */
         // TODO: log warning
-    }
-
-    // Convert lookup flag.
-    if ((lookup_flags & __WASI_LOOKUP_SYMLINK_FOLLOW) == 0) {
-        /* Zephyr is not POSIX no equivalent for these flags */
-        // TODO: log warning
-        return __WASI_ENOTSUP;
     }
 
     // Convert access mode.
@@ -471,11 +462,20 @@ os_openat(os_file_handle handle, const char *path, __wasi_oflags_t oflags,
         // fs_opendir() is called in libc later - don't call here
     }
     else {
-        // Is a file
-        int zmode =
-            wasi_flags_to_zephyr(oflags, fd_flags, lookup_flags, access_mode);
+        // Is a file. There are no symbolic links in Zephyr, so it does not
+        // matter if lookup_flags asks to follow them.
+        int zmode = wasi_flags_to_zephyr(oflags, fd_flags, access_mode);
+        struct fs_dirent existing;
+
         fs_file_t_init(&ptr->file);
-        rc = fs_open(&ptr->file, abs_path, zmode);
+
+        if ((oflags & __WASI_O_CREAT) && (oflags & __WASI_O_EXCL)
+            && fs_stat(abs_path, &existing) == 0) {
+            rc = -EEXIST;
+        }
+        else {
+            rc = fs_open(&ptr->file, abs_path, zmode);
+        }
 
         if (rc < 0) {
             zephyr_fs_free_obj(ptr);
