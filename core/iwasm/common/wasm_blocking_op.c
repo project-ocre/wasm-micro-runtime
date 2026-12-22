@@ -77,6 +77,17 @@ wasm_runtime_interrupt_blocking_op(wasm_exec_env_t env)
     UNLOCK(env);
 }
 
+void
+wasm_runtime_abandon_blocking_op(wasm_exec_env_t env)
+{
+    LOCK(env);
+    if (ISSET(env, BLOCKING)) {
+        CLR(env, BLOCKING);
+        os_end_blocking_op();
+    }
+    UNLOCK(env);
+}
+
 #else /* WASM_ENABLE_THREAD_MGR && OS_ENABLE_WAKEUP_BLOCKING_OP */
 
 bool
@@ -87,6 +98,11 @@ wasm_runtime_begin_blocking_op(wasm_exec_env_t env)
 
 void
 wasm_runtime_end_blocking_op(wasm_exec_env_t env)
+{
+}
+
+void
+wasm_runtime_abandon_blocking_op(wasm_exec_env_t env)
 {
 }
 

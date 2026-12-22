@@ -248,6 +248,7 @@ runtime_signal_handler(void *sig_addr)
 #endif
 
         if (is_sig_addr_in_guard_pages(sig_addr, module_inst)) {
+            wasm_runtime_abandon_blocking_op(exec_env_tls);
             wasm_set_exception(module_inst, "out of bounds memory access");
             os_longjmp(jmpbuf_node->jmpbuf, 1);
         }
@@ -257,6 +258,7 @@ runtime_signal_handler(void *sig_addr)
                         < stack_min_addr + page_size * guard_page_count) {
             /* The address which causes segmentation fault is inside
                native thread's guard page */
+            wasm_runtime_abandon_blocking_op(exec_env_tls);
             wasm_set_exception(module_inst, "native stack overflow");
             os_longjmp(jmpbuf_node->jmpbuf, 1);
         }
