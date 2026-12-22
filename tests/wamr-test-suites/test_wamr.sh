@@ -977,7 +977,18 @@ function build_iwasm_with_cfg()
         && make -j 4
         cd ${WAMR_DIR}/product-mini/platforms/linux-sgx/enclave-sample \
         && make clean \
-        && make SPEC_TEST=1
+        && make SPEC_TEST=1 \
+            VMLIB_BUILD_DIR=${WAMR_DIR}/product-mini/platforms/linux-sgx/build/${mode}
+    elif [[ ${PLATFORM} == "windows" ]]; then
+        # Visual Studio adds a directory for the configuration, and the test
+        # scripts look for build/RelWithDebInfo/iwasm.exe
+        cd ${WAMR_DIR}/product-mini/platforms/windows \
+        && rm -rf build/${mode} \
+        && mkdir -p build/${mode} build/RelWithDebInfo \
+        && cd build/${mode} \
+        && cmake $* ../.. \
+        && cmake --build . -j 4 --config RelWithDebInfo --target iwasm \
+        && cp -f RelWithDebInfo/iwasm.exe ../RelWithDebInfo/iwasm.exe
     else
         cd ${WAMR_DIR}/product-mini/platforms/${PLATFORM} \
         && rm -rf build/${mode} \
