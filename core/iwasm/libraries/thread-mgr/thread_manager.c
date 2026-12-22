@@ -502,14 +502,12 @@ wasm_cluster_spawn_exec_env(WASMExecEnv *exec_env)
 
     wasm_runtime_instantiation_args_set_defaults(&args);
     wasm_runtime_instantiation_args_set_default_stack_size(&args, stack_size);
+    wasm_runtime_instantiation_args_set_custom_data(
+        &args, wasm_runtime_get_custom_data(module_inst));
     if (!(new_module_inst = wasm_runtime_instantiate_internal(
               module, module_inst, exec_env, &args, NULL, 0))) {
         return NULL;
     }
-
-    /* Set custom_data to new module instance */
-    wasm_runtime_set_custom_data_internal(
-        new_module_inst, wasm_runtime_get_custom_data(module_inst));
 
     wasm_native_inherit_contexts(new_module_inst, module_inst);
 
@@ -986,6 +984,15 @@ wasm_cluster_join_thread(WASMExecEnv *exec_env, void **ret_val)
             *ret_val = NULL;
         os_mutex_unlock(&cluster_list_lock);
         return 0;
+    }
+
+    /* A failed self-join must not register a waiter: it would suppress the
+     * worker's automatic detach on exit without anyone owning join cleanup.
+     * Check while exec_env is protected; it may be destroyed by native join.
+     */
+    if (exec_env->handle == os_self_thread()) {
+        os_mutex_unlock(&cluster_list_lock);
+        return -1;
     }
 
     os_mutex_lock(&exec_env->wait_lock);

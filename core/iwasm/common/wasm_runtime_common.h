@@ -617,6 +617,7 @@ wasm_runtime_get_exec_env_tls(void);
 
 struct InstantiationArgs2 {
     InstantiationArgs v1;
+    void *custom_data;
 #if WASM_ENABLE_LIBC_WASI != 0
     WASIArguments wasi;
 #endif
@@ -743,6 +744,11 @@ wasm_runtime_instantiation_args_set_max_memory_pages(
 
 /* See wasm_export.h for description */
 WASM_RUNTIME_API_EXTERN void
+wasm_runtime_instantiation_args_set_custom_data(struct InstantiationArgs2 *p,
+                                                void *custom_data);
+
+/* See wasm_export.h for description */
+WASM_RUNTIME_API_EXTERN void
 wasm_runtime_instantiation_args_set_wasi_arg(struct InstantiationArgs2 *p,
                                              char *argv[], int argc);
 
@@ -810,6 +816,13 @@ wasm_runtime_lookup_function(WASMModuleInstanceCommon *const module_inst,
 WASMFuncType *
 wasm_runtime_get_function_type(const WASMFunctionInstanceCommon *function,
                                uint32 module_type);
+
+/* Internal API: function instance of table 0 element elem_index, or NULL if
+   the index is out of range, the element is null or it is not a function
+   reference */
+WASMFunctionInstanceCommon *
+wasm_runtime_get_table_func_inst(WASMModuleInstanceCommon *const module_inst,
+                                 uint32 elem_index);
 
 /* See wasm_export.h for description */
 WASM_RUNTIME_API_EXTERN uint32

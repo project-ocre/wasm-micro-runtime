@@ -181,8 +181,7 @@ destroy_runtime_managed_shared_heap(WASMSharedHeap *heap)
 }
 
 static bool
-create_runtime_managed_shared_heap(WASMSharedHeap *heap,
-                                   uint64 heap_struct_size)
+create_runtime_managed_shared_heap(WASMSharedHeap *heap)
 {
     uint64 map_size;
 
@@ -207,7 +206,8 @@ create_runtime_managed_shared_heap(WASMSharedHeap *heap,
         goto fail1;
     }
     if (!mem_allocator_create_with_struct_and_pool(
-            heap->heap_handle, heap_struct_size, heap->base_addr, heap->size)) {
+            heap->heap_handle, mem_allocator_get_heap_struct_size(),
+            heap->base_addr, heap->size)) {
         LOG_WARNING("init share heap failed");
         goto fail2;
     }
@@ -271,7 +271,7 @@ wasm_runtime_create_shared_heap(SharedHeapInitArgs *init_args)
                     heap->base_addr, size);
     }
     else {
-        if (!create_runtime_managed_shared_heap(heap, heap_struct_size)) {
+        if (!create_runtime_managed_shared_heap(heap)) {
             goto fail2;
         }
     }
@@ -383,7 +383,6 @@ wasm_runtime_unchain_shared_heaps(WASMSharedHeap *head, bool entire_chain)
 bool
 wasm_runtime_reset_shared_heap_chain(WASMSharedHeap *shared_heap)
 {
-    uint64 heap_struct_size = sizeof(WASMSharedHeap);
     WASMSharedHeap *cur;
 
     if (!shared_heap) {
@@ -400,7 +399,7 @@ wasm_runtime_reset_shared_heap_chain(WASMSharedHeap *shared_heap)
         if (cur->heap_handle) {
             destroy_runtime_managed_shared_heap(cur);
 
-            if (!create_runtime_managed_shared_heap(cur, heap_struct_size)) {
+            if (!create_runtime_managed_shared_heap(cur)) {
                 os_mutex_unlock(&shared_heap_list_lock);
                 return false;
             }
@@ -1030,6 +1029,24 @@ wasm_runtime_free_internal(void *ptr)
     }
 }
 
+static inline void *
+wasm_runtime_aligned_alloc_internal(unsigned int size, unsigned int alignment)
+{
+    if (memory_mode == MEMORY_MODE_UNKNOWN) {
+        LOG_ERROR("wasm_runtime_aligned_alloc failed: memory hasn't been "
+                  "initialized.\n");
+        return NULL;
+    }
+
+    if (memory_mode != MEMORY_MODE_POOL) {
+        LOG_ERROR("wasm_runtime_aligned_alloc failed: only supported in POOL "
+                  "memory mode.\n");
+        return NULL;
+    }
+
+    return mem_allocator_malloc_aligned(pool_allocator, size, alignment);
+}
+
 void *
 wasm_runtime_malloc(unsigned int size)
 {
@@ -1050,6 +1067,35 @@ wasm_runtime_malloc(unsigned int size)
 #endif
 
     return wasm_runtime_malloc_internal(size);
+}
+
+void *
+wasm_runtime_aligned_alloc(unsigned int size, unsigned int alignment)
+{
+    if (alignment == 0) {
+        LOG_WARNING(
+            "warning: wasm_runtime_aligned_alloc with zero alignment\n");
+        return NULL;
+    }
+
+    if (size == 0) {
+        LOG_WARNING("warning: wasm_runtime_aligned_alloc with size zero\n");
+        /* Allocate at least alignment bytes (smallest multiple of alignment) */
+        size = alignment;
+#if BH_ENABLE_GC_VERIFY != 0
+        exit(-1);
+#endif
+    }
+
+#if WASM_ENABLE_FUZZ_TEST != 0
+    if (size >= WASM_MEM_ALLOC_MAX_SIZE) {
+        LOG_WARNING(
+            "warning: wasm_runtime_aligned_alloc with too large size\n");
+        return NULL;
+    }
+#endif
+
+    return wasm_runtime_aligned_alloc_internal(size, alignment);
 }
 
 void *
@@ -1543,6 +1589,22 @@ wasm_runtime_set_mem_bound_check_bytes(WASMMemoryInstance *memory,
 #endif
 }
 
+#if WASM_MEM_ALLOC_WITH_USAGE != 0
+/* The usage allocator callbacks take the size as an unsigned int, which is
+   32 bits wide on all supported platforms. */
+static bool
+check_usage_alloc_size(uint64 size)
+{
+    if (size > UINT32_MAX) {
+        LOG_WARNING("Linear memory size %" PRIu64
+                    " exceeds allocator limit %" PRIu32 "\n",
+                    size, UINT32_MAX);
+        return false;
+    }
+    return true;
+}
+#endif
+
 static void
 wasm_munmap_linear_memory(void *mapped_mem, uint64 commit_size, uint64 map_size)
 {
@@ -1661,6 +1723,8 @@ wasm_enlarge_memory_internal(WASMModuleInstanceCommon *module,
     }
 
 #if WASM_ENABLE_SHARED_HEAP != 0
+    /* TODO: module is NULL when called from wasm_memory_enlarge(), which
+       crashes in get_shared_heap(); guard it or pass the module instance */
     shared_heap = get_shared_heap(module);
     if (shared_heap) {
         if (memory->is_memory64
@@ -1682,12 +1746,16 @@ wasm_enlarge_memory_internal(WASMModuleInstanceCommon *module,
               <= GET_MAX_LINEAR_MEMORY_SIZE(memory->is_memory64));
 
 #if WASM_MEM_ALLOC_WITH_USAGE != 0
+    if (!check_usage_alloc_size(total_size_new)) {
+        ret = false;
+        goto return_func;
+    }
     if (!(memory_data_new =
               realloc_func(Alloc_For_LinearMemory, full_size_mmaped,
 #if WASM_MEM_ALLOC_WITH_USER_DATA != 0
                            allocator_user_data,
 #endif
-                           memory_data_old, total_size_new))) {
+                           memory_data_old, (unsigned int)total_size_new))) {
         ret = false;
         goto return_func;
     }
@@ -2049,11 +2117,14 @@ wasm_allocate_linear_memory(uint8 **data, bool is_shared_memory,
     if (map_size > 0) {
 #if WASM_MEM_ALLOC_WITH_USAGE != 0
         (void)wasm_mmap_linear_memory;
+        if (!check_usage_alloc_size(*memory_data_size)) {
+            return BHT_ERROR;
+        }
         if (!(*data = malloc_func(Alloc_For_LinearMemory,
 #if WASM_MEM_ALLOC_WITH_USER_DATA != 0
                                   allocator_user_data,
 #endif
-                                  *memory_data_size))) {
+                                  (unsigned int)*memory_data_size))) {
             return BHT_ERROR;
         }
 #else
