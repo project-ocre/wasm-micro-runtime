@@ -21,7 +21,7 @@ wasm_runtime_set_exception(wasm_module_inst_t module, const char *exception);
     wasm_runtime_get_module_inst(exec_env)
 
 #define get_wasi_ctx(module_inst) \
-    wasm_runtime_get_wasi_ctx(module_inst)
+    get_wasi_ctx_if_enough_stack(exec_env, module_inst)
 
 #define validate_app_addr(offset, size) \
     wasm_runtime_validate_app_addr(module_inst, offset, size)
@@ -56,6 +56,30 @@ typedef struct WASIContext *wasi_ctx_t;
 
 wasi_ctx_t
 wasm_runtime_get_wasi_ctx(wasm_module_inst_t module_inst);
+
+/* The native stack that the functions of this file need, together with the ones
+   of the host that they call. The functions for files need less than 5 KB with
+   glibc, and getaddrinfo() needs about 14 KB for DNS. */
+#ifndef WASI_NATIVE_STACK_SIZE
+#define WASI_NATIVE_STACK_SIZE (32 * 1024)
+#endif
+
+/* AOT code calls these functions directly, without checking the native stack.
+   If they overflow it, the signal handler leaves them in the middle, with the
+   locks and the resources that they have. So, raise the exception before. */
+static inline wasi_ctx_t
+get_wasi_ctx_if_enough_stack(wasm_exec_env_t exec_env,
+                             wasm_module_inst_t module_inst)
+{
+#if defined(OS_ENABLE_HW_BOUND_CHECK) && WASM_DISABLE_STACK_HW_BOUND_CHECK == 0
+    if (!wasm_runtime_detect_native_stack_overflow_size(exec_env,
+                                                        WASI_NATIVE_STACK_SIZE))
+        return NULL;
+#else
+    (void)exec_env;
+#endif
+    return wasm_runtime_get_wasi_ctx(module_inst);
+}
 
 #if WASM_ENABLE_THREAD_MGR != 0
 static inline uint64_t
@@ -1137,6 +1161,10 @@ wasi_proc_exit(wasm_exec_env_t exec_env, wasi_exitcode_t rval)
 {
     wasm_module_inst_t module_inst = get_module_inst(exec_env);
     wasi_ctx_t wasi_ctx = get_wasi_ctx(module_inst);
+
+    if (!wasi_ctx)
+        return;
+
     /* Here throwing exception is just to let wasm app exit,
        the upper layer should clear the exception and return
        as normal */
