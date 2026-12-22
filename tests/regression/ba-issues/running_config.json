@@ -2264,6 +2264,22 @@
                 "stdout content": "",
                 "description": "fd_readdir on a character device returns ENOTDIR instead of using the directory stream"
             }
+        },
+        {
+            "deprecated": false,
+            "ids": [
+                980100
+            ],
+            "runtime": "iwasm-default",
+            "file": "sock_listen_unbound.wasm",
+            "mode": "fast-interp",
+            "options": "",
+            "argument": "",
+            "expected return": {
+                "ret code": 2,
+                "stdout content": "",
+                "description": "sock_listen on a socket that is not bound returns EACCES if its address is not allowed"
+            }
         }
     ]
 }
