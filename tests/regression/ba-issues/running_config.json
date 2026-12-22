@@ -2280,6 +2280,34 @@
                 "stdout content": "",
                 "description": "sock_listen on a socket that is not bound returns EACCES if its address is not allowed"
             }
+        },
+        {
+            "deprecated": false,
+            "ids": [
+                980101
+            ],
+            "compile_options": {
+                "compiler": "wamrc",
+                "only compile": false,
+                "in file": "wasi_native_stack_overflow.wasm",
+                "out file": "out.aot",
+                "options": "",
+                "expected return": {
+                    "ret code": 0,
+                    "stdout content": "Compile success",
+                    "description": "expected compile successfully"
+                }
+            },
+            "runtime": "iwasm-wasi-threads",
+            "file": "out.aot",
+            "mode": "aot",
+            "options": "--dir=.",
+            "argument": "",
+            "expected return": {
+                "ret code": 1,
+                "stdout content": "Exception: native stack overflow",
+                "description": "AOT module: the native stack overflow inside a WASI function ends the module, instead of waiting forever"
+            }
         }
     ]
 }
