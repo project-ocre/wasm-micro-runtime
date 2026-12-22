@@ -474,8 +474,14 @@ fd_determine_type_rights(os_file_handle fd, __wasi_filetype_t *type,
     // an error if the platform does not support this, then it is unknown.
     if ((os_is_stdin_handle(fd) || os_is_stdout_handle(fd)
          || os_is_stderr_handle(fd))
-        && os_fstat(fd, &buf) == __WASI_ESUCCESS)
-        *type = buf.st_filetype;
+        && os_fstat(fd, &buf) == __WASI_ESUCCESS) {
+        // The application takes a character device without the right to seek
+        // for a terminal, and the standard streams never have this right. So do
+        // not tell the type of the other ones, for example /dev/null.
+        if (buf.st_filetype != __WASI_FILETYPE_CHARACTER_DEVICE
+            || os_isatty(fd) == __WASI_ESUCCESS)
+            *type = buf.st_filetype;
+    }
 
     if (os_is_stdin_handle(fd)) {
         *rights_base = RIGHTS_STDIN;
