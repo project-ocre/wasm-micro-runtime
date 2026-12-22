@@ -2724,14 +2724,34 @@ wasi_ssp_sock_get_send_buf_size(wasm_exec_env_t exec_env,
 
 __wasi_errno_t
 wasi_ssp_sock_listen(wasm_exec_env_t exec_env, struct fd_table *curfds,
-                     __wasi_fd_t fd, __wasi_size_t backlog)
+                     struct addr_pool *addr_pool, __wasi_fd_t fd,
+                     __wasi_size_t backlog)
 {
+    char buf[48] = { 0 };
     struct fd_object *fo;
+    bh_sockaddr_t bh_addr;
+    __wasi_addr_t addr;
     int ret;
     __wasi_errno_t error =
         fd_object_get(curfds, &fo, fd, __WASI_RIGHT_SOCK_LISTEN, 0);
     if (error != __WASI_ESUCCESS)
         return error;
+
+    /* A socket that is not bound listens on all the addresses, in a port chosen
+       by the system. So, the address was not always checked by bind(). */
+    if (os_socket_addr_local(fo->file_handle, &bh_addr) != BHT_OK) {
+        error = convert_errno(errno);
+        fd_object_release(exec_env, fo);
+        return error;
+    }
+
+    bh_sockaddr_to_wasi_addr(&bh_addr, &addr);
+
+    if (!wasi_addr_to_string(&addr, buf, sizeof(buf))
+        || !addr_pool_search(addr_pool, buf)) {
+        fd_object_release(exec_env, fo);
+        return __WASI_EACCES;
+    }
 
     ret = os_socket_listen(fo->file_handle, backlog);
     fd_object_release(exec_env, fo);

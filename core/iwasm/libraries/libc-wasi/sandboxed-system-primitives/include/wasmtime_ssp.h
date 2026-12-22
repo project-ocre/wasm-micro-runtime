@@ -329,7 +329,8 @@ wasi_ssp_sock_set_send_buf_size(wasm_exec_env_t exec_env,
 
 __wasi_errno_t
 wasi_ssp_sock_listen(wasm_exec_env_t exec_env, struct fd_table *curfds,
-                     __wasi_fd_t fd, __wasi_size_t backlog) WARN_UNUSED;
+                     struct addr_pool *addr_pool, __wasi_fd_t fd,
+                     __wasi_size_t backlog) WARN_UNUSED;
 
 __wasi_errno_t
 wasmtime_ssp_sock_recv(wasm_exec_env_t exec_env, struct fd_table *curfds,

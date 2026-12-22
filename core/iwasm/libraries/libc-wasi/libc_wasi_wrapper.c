@@ -1672,7 +1672,8 @@ wasi_sock_listen(wasm_exec_env_t exec_env, wasi_fd_t fd, uint32 backlog)
 
     curfds = wasi_ctx_get_curfds(wasi_ctx);
 
-    return wasi_ssp_sock_listen(exec_env, curfds, fd, backlog);
+    return wasi_ssp_sock_listen(exec_env, curfds,
+                                wasi_ctx_get_addr_pool(wasi_ctx), fd, backlog);
 }
 
 static wasi_errno_t
