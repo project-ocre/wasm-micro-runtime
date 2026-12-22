@@ -1417,6 +1417,11 @@ wasm_runtime_end_blocking_op(WASMExecEnv *exec_env);
 void
 wasm_runtime_interrupt_blocking_op(WASMExecEnv *exec_env);
 
+/* End the blocking operation of the current thread, if there is one. For the
+   signal handler, which leaves the operation without returning to it. */
+void
+wasm_runtime_abandon_blocking_op(WASMExecEnv *exec_env);
+
 WASM_RUNTIME_API_EXTERN bool
 wasm_runtime_detect_native_stack_overflow(WASMExecEnv *exec_env);
 
