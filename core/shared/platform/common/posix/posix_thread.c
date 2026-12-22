@@ -215,7 +215,22 @@ os_cond_wait(korp_cond *cond, korp_mutex *mutex)
 korp_sem *
 os_sem_open(const char *name, int oflags, int mode, int val)
 {
-    return sem_open(name, oflags, mode, val);
+    korp_sem *sem;
+#if defined(__APPLE__)
+    /* The application uses the values of Linux, which are different here */
+    int linux_oflags = oflags;
+
+    oflags = 0;
+    if (linux_oflags & 0100)
+        oflags |= O_CREAT;
+    if (linux_oflags & 0200)
+        oflags |= O_EXCL;
+#endif
+
+    sem = sem_open(name, oflags, mode, val);
+
+    /* SEM_FAILED is not NULL on all the systems, for example macOS */
+    return sem == SEM_FAILED ? NULL : sem;
 }
 
 int
