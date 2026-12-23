@@ -7,8 +7,10 @@
 #include "platform_api_extension.h"
 #include "libc_errno.h"
 
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include <zephyr/fs/fs.h>
 #include <zephyr/fs/fs_interface.h>
@@ -27,8 +29,9 @@
  * Then in the WASI implementation layer we can retrieve the file descriptor
  * reference.
  *
- * We also fake the stdin, stdout and stderr file descriptors.
- * We do not handle write on stdin and read on stdin, stdout and stderr.
+ * The stdin, stdout and stderr handles refer to the raw file descriptors given
+ * by the embedder, or to the standard ones of Zephyr by default.
+ * Zephyr does not support reading from its stdin, so it is always at the end.
  */
 
 // No OS API wrapper (Zephyr):
@@ -273,6 +276,16 @@ os_fstatat(os_file_handle handle, const char *path,
 __wasi_errno_t
 os_file_get_fdflags(os_file_handle handle, __wasi_fdflags_t *flags)
 {
+    if (handle->is_sock) {
+        int f = zsock_fcntl(handle->fd, ZVFS_F_GETFL, 0);
+        if (f < 0) {
+            return __WASI_EBADF;
+        }
+
+        *flags = (f & ZVFS_O_NONBLOCK) != 0 ? __WASI_FDFLAG_NONBLOCK : 0;
+        return __WASI_ESUCCESS;
+    }
+
     struct zephyr_fs_desc *ptr = NULL;
 
     if (os_is_virtual_fd(handle->fd)) {
@@ -298,6 +311,21 @@ os_file_get_fdflags(os_file_handle handle, __wasi_fdflags_t *flags)
 __wasi_errno_t
 os_file_set_fdflags(os_file_handle handle, __wasi_fdflags_t flags)
 {
+    if (handle->is_sock) {
+        int f = zsock_fcntl(handle->fd, ZVFS_F_GETFL, 0);
+        if (f < 0) {
+            return __WASI_EBADF;
+        }
+
+        f = (flags & __WASI_FDFLAG_NONBLOCK) != 0 ? f | ZVFS_O_NONBLOCK
+                                                  : f & ~ZVFS_O_NONBLOCK;
+        if (zsock_fcntl(handle->fd, ZVFS_F_SETFL, f) < 0) {
+            return __WASI_EBADF;
+        }
+
+        return __WASI_ESUCCESS;
+    }
+
     if (os_is_virtual_fd(handle->fd)) {
         return __WASI_ESUCCESS;
     }
@@ -322,6 +350,11 @@ os_fdatasync(os_file_handle handle)
 __wasi_errno_t
 os_fsync(os_file_handle handle)
 {
+    /* The number of a socket is not an index of desc_array */
+    if (handle->is_sock) {
+        return __WASI_EINVAL;
+    }
+
     if (os_is_virtual_fd(handle->fd)) {
         return __WASI_ESUCCESS;
     }
@@ -371,6 +404,8 @@ os_open_preopendir(const char *path, os_file_handle *out)
 
     (*out)->fd = index;
     (*out)->is_sock = false;
+    (*out)->is_stdio = false;
+    (*out)->raw_fd = -1;
 
     strncpy(prestat_dir, path, MAX_FILE_NAME + 1);
     prestat_dir[MAX_FILE_NAME] = '\0';
@@ -486,6 +521,8 @@ os_openat(os_file_handle handle, const char *path, __wasi_oflags_t oflags,
 
     (*out)->fd = index;
     (*out)->is_sock = false;
+    (*out)->is_stdio = false;
+    (*out)->raw_fd = -1;
 
     return __WASI_ESUCCESS;
 }
@@ -494,6 +531,13 @@ __wasi_errno_t
 os_file_get_access_mode(os_file_handle handle,
                         wasi_libc_file_access_mode *access_mode)
 {
+
+    if (handle->is_sock) {
+        // for socket we can use the following code
+        // TODO: Need to determine better logic
+        *access_mode = WASI_LIBC_ACCESS_MODE_READ_WRITE;
+        return __WASI_ESUCCESS;
+    }
 
     if (handle->fd == STDIN_FILENO) {
         *access_mode = WASI_LIBC_ACCESS_MODE_READ_ONLY;
@@ -505,13 +549,6 @@ os_file_get_access_mode(os_file_handle handle,
     }
 
     struct zephyr_fs_desc *ptr = NULL;
-
-    if (handle->is_sock) {
-        // for socket we can use the following code
-        // TODO: Need to determine better logic
-        *access_mode = WASI_LIBC_ACCESS_MODE_READ_WRITE;
-        return __WASI_ESUCCESS;
-    }
 
     GET_FILE_SYSTEM_DESCRIPTOR(handle->fd, ptr);
 
@@ -543,8 +580,12 @@ os_close(os_file_handle handle, bool is_stdio)
     int rc;
     struct zephyr_fs_desc *ptr = NULL;
 
-    if (is_stdio)
+    if (is_stdio) {
+        /* Don't close the underlying fd - the caller owns it.
+         * Just free the handle struct. */
+        BH_FREE(handle);
         return __WASI_ESUCCESS;
+    }
 
     if (handle->is_sock) {
         rc = zsock_close(handle->fd);
@@ -569,7 +610,12 @@ __wasi_errno_t
 os_preadv(os_file_handle handle, const struct __wasi_iovec_t *iov, int iovcnt,
           __wasi_filesize_t offset, size_t *nread)
 {
-    if (handle->fd == STDIN_FILENO) {
+    if (handle->is_sock) {
+        return __WASI_ESPIPE;
+    }
+
+    /* Positional read is not supported on stdio handles */
+    if (handle->is_stdio) {
         return __WASI_ENOSYS;
     }
 
@@ -610,6 +656,15 @@ __wasi_errno_t
 os_pwritev(os_file_handle handle, const struct __wasi_ciovec_t *iov, int iovcnt,
            __wasi_filesize_t offset, size_t *nwritten)
 {
+    if (handle->is_sock) {
+        return __WASI_ESPIPE;
+    }
+
+    /* Positional write is not supported on stdio handles */
+    if (handle->is_stdio) {
+        return __WASI_ENOSYS;
+    }
+
     struct zephyr_fs_desc *ptr = NULL;
     ssize_t total_written = 0;
 
@@ -647,8 +702,44 @@ __wasi_errno_t
 os_readv(os_file_handle handle, const struct __wasi_iovec_t *iov, int iovcnt,
          size_t *nread)
 {
-    struct zephyr_fs_desc *ptr = NULL;
     ssize_t total_read = 0;
+
+    if (handle->is_stdio) {
+        for (int i = 0; i < iovcnt; i++) {
+            if (iov[i].buf_len == 0) {
+                continue;
+            }
+
+            bool locked;
+            if (zephyr_wait_and_lock_fd(handle->raw_fd, POLLIN, &locked) != 0) {
+                return convert_errno(errno);
+            }
+
+            /* Only use the first buffer. It is allowed to return less than
+             * requested, but not to block if there is already some data. */
+            total_read = read(handle->raw_fd, iov[i].buf, iov[i].buf_len);
+            zephyr_unlock_fd(locked);
+            if (total_read < 0) {
+                return convert_errno(errno);
+            }
+            break;
+        }
+
+        *nread = total_read;
+        return __WASI_ESUCCESS;
+    }
+
+    if (handle->is_sock) {
+        int ret = zephyr_socket_readv(handle, iov, iovcnt);
+        if (ret < 0) {
+            return convert_errno(errno);
+        }
+
+        *nread = ret;
+        return __WASI_ESUCCESS;
+    }
+
+    struct zephyr_fs_desc *ptr = NULL;
 
     GET_FILE_SYSTEM_DESCRIPTOR(handle->fd, ptr);
 
@@ -674,24 +765,53 @@ os_readv(os_file_handle handle, const struct __wasi_iovec_t *iov, int iovcnt,
     return __WASI_ESUCCESS;
 }
 
-/* With wasi-libc we need to redirect write on stdout/err to printf */
-// TODO: handle write on stdin
 __wasi_errno_t
 os_writev(os_file_handle handle, const struct __wasi_ciovec_t *iov, int iovcnt,
           size_t *nwritten)
 {
     ssize_t total_written = 0;
 
-    if (os_is_virtual_fd(handle->fd)) {
-        FILE *fd = (handle->fd == STDERR_FILENO) ? stderr : stdout;
+    if (handle->is_stdio) {
         for (int i = 0; i < iovcnt; i++) {
-            ssize_t bytes_written = fwrite(iov[i].buf, 1, iov[i].buf_len, fd);
-            if (bytes_written < 0)
-                return convert_errno(-bytes_written);
+            if (iov[i].buf_len == 0) {
+                continue;
+            }
+
+            ssize_t bytes_written = -1;
+            bool locked;
+            if (zephyr_wait_and_lock_fd(handle->raw_fd, POLLOUT, &locked)
+                == 0) {
+                bytes_written =
+                    write(handle->raw_fd, iov[i].buf, iov[i].buf_len);
+                zephyr_unlock_fd(locked);
+            }
+            if (bytes_written < 0) {
+                /* Report what was already written, if any. The error will be
+                 * reported on the next call. */
+                if (total_written > 0) {
+                    break;
+                }
+                return convert_errno(errno);
+            }
+
             total_written += bytes_written;
+
+            if ((size_t)bytes_written < iov[i].buf_len) {
+                break;
+            }
         }
 
         *nwritten = total_written;
+        return __WASI_ESUCCESS;
+    }
+
+    if (handle->is_sock) {
+        int ret = zephyr_socket_writev(handle, iov, iovcnt);
+        if (ret < 0) {
+            return convert_errno(errno);
+        }
+
+        *nwritten = ret;
         return __WASI_ESUCCESS;
     }
 
@@ -730,6 +850,9 @@ os_fallocate(os_file_handle handle, __wasi_filesize_t offset,
 __wasi_errno_t
 os_ftruncate(os_file_handle handle, __wasi_filesize_t size)
 {
+    if (handle->is_sock) {
+        return __WASI_EINVAL;
+    }
 
     if (os_is_virtual_fd(handle->fd)) {
         return __WASI_EINVAL;
@@ -915,6 +1038,9 @@ __wasi_errno_t
 os_lseek(os_file_handle handle, __wasi_filedelta_t offset,
          __wasi_whence_t whence, __wasi_filesize_t *new_offset)
 {
+    if (handle->is_sock) {
+        return __WASI_ESPIPE;
+    }
 
     if (os_is_virtual_fd(handle->fd)) {
         return __WASI_ESPIPE; // Seeking not supported on character streams
@@ -960,6 +1086,10 @@ os_fadvise(os_file_handle handle, __wasi_filesize_t offset,
 __wasi_errno_t
 os_isatty(os_file_handle handle)
 {
+    if (handle->is_sock) {
+        return __WASI_ENOTTY;
+    }
+
     if (os_is_virtual_fd(handle->fd)) {
         return __WASI_ESUCCESS;
     }
@@ -976,6 +1106,8 @@ os_convert_stdin_handle(os_raw_file_handle raw_stdin)
 
     handle->fd = STDIN_FILENO;
     handle->is_sock = false;
+    handle->is_stdio = true;
+    handle->raw_fd = raw_stdin >= 0 ? raw_stdin : STDIN_FILENO;
     return handle;
 }
 
@@ -988,6 +1120,8 @@ os_convert_stdout_handle(os_raw_file_handle raw_stdout)
 
     handle->fd = STDOUT_FILENO;
     handle->is_sock = false;
+    handle->is_stdio = true;
+    handle->raw_fd = raw_stdout >= 0 ? raw_stdout : STDOUT_FILENO;
     return handle;
 }
 
@@ -1000,12 +1134,18 @@ os_convert_stderr_handle(os_raw_file_handle raw_stderr)
 
     handle->fd = STDERR_FILENO;
     handle->is_sock = false;
+    handle->is_stdio = true;
+    handle->raw_fd = raw_stderr >= 0 ? raw_stderr : STDERR_FILENO;
     return handle;
 }
 
 __wasi_errno_t
 os_fdopendir(os_file_handle handle, os_dir_stream *dir_stream)
 {
+    if (handle->is_sock) {
+        return __WASI_ENOTDIR;
+    }
+
     /* Here we assume that either mdkdir or preopendir was called
      * before otherwise function will fail.
      */
@@ -1195,17 +1335,17 @@ os_compare_file_handle(os_file_handle handle1, os_file_handle handle2)
 bool
 os_is_stdin_handle(os_file_handle handle)
 {
-    return (handle == (os_file_handle)stdin);
+    return handle != NULL && handle->is_stdio && handle->fd == STDIN_FILENO;
 }
 
 bool
 os_is_stdout_handle(os_file_handle handle)
 {
-    return (handle == (os_file_handle)stdout);
+    return handle != NULL && handle->is_stdio && handle->fd == STDOUT_FILENO;
 }
 
 bool
 os_is_stderr_handle(os_file_handle handle)
 {
-    return (handle == (os_file_handle)stderr);
+    return handle != NULL && handle->is_stdio && handle->fd == STDERR_FILENO;
 }
