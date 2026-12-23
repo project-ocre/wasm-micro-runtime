@@ -14,7 +14,9 @@ blocking_op_close(wasm_exec_env_t exec_env, os_file_handle handle,
                   bool is_stdio)
 {
     if (!wasm_runtime_begin_blocking_op(exec_env)) {
-        return __WASI_EINTR;
+        /* The instance is being terminated. Nobody else knows about the handle
+         * anymore, so close it now. */
+        return os_close(handle, is_stdio);
     }
     __wasi_errno_t error = os_close(handle, is_stdio);
     wasm_runtime_end_blocking_op(exec_env);
