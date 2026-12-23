@@ -104,6 +104,18 @@
 #define PATH_MAX 256
 #endif
 
+/*
+ * The WASI file layer sizes its stack path buffers with _POSIX_PATH_MAX
+ * rather than PATH_MAX, which is 1024 with picolibc and would overflow
+ * small thread stacks. It is only visible when the POSIX features are
+ * enabled, so provide the value of the Zephyr POSIX layer otherwise
+ * (same token sequence, so a later definition by Zephyr is not a
+ * conflicting redefinition).
+ */
+#ifndef _POSIX_PATH_MAX
+#define _POSIX_PATH_MAX (256)
+#endif
+
 #ifndef STDIN_FILENO
 #define STDIN_FILENO 0
 #endif
@@ -278,8 +290,15 @@ typedef struct zephyr_fs_desc {
 
 // definition of zephyr_handle
 typedef struct zephyr_handle {
-    int fd;
-    bool is_sock;
+    int fd; // virtual fd number (0=stdin, 1=stdout, 2=stderr) or desc_array
+            // index
+    bool is_sock;  // true if this is a socket
+    bool is_stdio; // true if this is a stdio handle (stdin/stdout/stderr)
+    int raw_fd;    // Zephyr file descriptor used by the stdio handle, or -1
+    /* Timeouts of a socket in milliseconds, or -1 if there is none. Zephyr can
+     * set them in the socket, but not read them back. */
+    int recv_timeout_ms;
+    int send_timeout_ms;
 } zephyr_handle;
 
 typedef struct zephyr_handle *os_file_handle;
@@ -301,6 +320,60 @@ typedef unsigned int os_nfds_t;
 #define POLLNVAL ZSOCK_POLLNVAL
 
 #define FIONREAD ZFD_IOCTL_FIONREAD
+
+/* See zephyr_blocking_op.c */
+#if WASM_DISABLE_WAKEUP_BLOCKING_OP == 0 && WASM_ENABLE_LIBC_WASI != 0 \
+    && defined(CONFIG_ZVFS_EVENTFD)
+#define OS_ENABLE_WAKEUP_BLOCKING_OP
+#endif
+
+struct __wasi_iovec_t;
+struct __wasi_ciovec_t;
+
+/**
+ * Read from a socket, or write to it, for os_readv() and os_writev().
+ *
+ * @return the number of bytes, or -1 and errno is set
+ */
+int
+zephyr_socket_readv(struct zephyr_handle *socket,
+                    const struct __wasi_iovec_t *iov, int iovcnt);
+
+int
+zephyr_socket_writev(struct zephyr_handle *socket,
+                     const struct __wasi_ciovec_t *iov, int iovcnt);
+
+/**
+ * Wait until an operation on a Zephyr file descriptor does not block, in a way
+ * that can be interrupted by os_wakeup_blocking_op().
+ *
+ * @param fd the Zephyr file descriptor
+ * @param events POLLIN or POLLOUT
+ * @param timeout timeout in milliseconds, or -1 to wait forever
+ *
+ * @return 1 if it is ready, 0 if this is not known and the operation itself has
+ * to wait or fail, -1 otherwise and errno is set
+ */
+int
+zephyr_wait_fd(int fd, short events, int timeout);
+
+/**
+ * Like zephyr_wait_fd(), but no other thread can use the readiness before
+ * zephyr_unlock_fd(). So the operation does not block, even if several threads
+ * wait for the same file descriptor.
+ *
+ * @param fd the Zephyr file descriptor
+ * @param events POLLIN or POLLOUT
+ * @param locked set to true if zephyr_unlock_fd() has to be called after the
+ * operation
+ *
+ * @return 0 if the operation can be tried, -1 otherwise and errno is set
+ */
+int
+zephyr_wait_and_lock_fd(int fd, short events, bool *locked);
+
+void
+zephyr_unlock_fd(bool locked);
 
 typedef struct timespec os_timespec;
 
