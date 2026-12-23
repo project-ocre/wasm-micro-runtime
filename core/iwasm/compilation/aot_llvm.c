@@ -2520,7 +2520,7 @@ jit_stack_size_callback(void *user_data, const char *name, size_t namelen,
     stack_consumption_to_call_wrapped_func =
         musttail ? 0
                  : aot_estimate_stack_usage_for_function_call(
-                     comp_ctx, func_ctx->aot_func->func_type);
+                       comp_ctx, func_ctx->aot_func->func_type);
     LOG_VERBOSE("func %.*s stack %u + %zu + %u", (int)namelen, name,
                 stack_consumption_to_call_wrapped_func, stack_size, call_size);
 
@@ -2632,7 +2632,7 @@ aot_create_comp_context(const AOTCompData *comp_data, aot_comp_option_t option)
     LLVMTargetRef target;
     char *triple = NULL, *triple_norm, *arch, *abi;
     char *cpu = NULL, *features, buf[128];
-    char *triple_norm_new = NULL, *cpu_new = NULL;
+    char *triple_norm_new = NULL, *cpu_new = NULL, *features_new = NULL;
     char *err = NULL, *fp_round = "round.tonearest",
          *fp_exce = "fpexcept.strict";
     char triple_buf[128] = { 0 }, features_buf[128] = { 0 };
@@ -2650,6 +2650,25 @@ aot_create_comp_context(const AOTCompData *comp_data, aot_comp_option_t option)
     comp_ctx->comp_data = comp_data;
 
     /* Create LLVM context, module and builder */
+#if LLVM_VERSION_MAJOR >= 21
+    /* Construct an LLVMContext directly, note:
+         different from non LAZY JIT mode, no need to dispose this context, if
+         will be disposed when the thread safe context is disposed */
+    comp_ctx->context = LLVMContextCreate();
+    if (!comp_ctx->context) {
+        aot_set_last_error("create LLVM Context failed.");
+        goto fail;
+    }
+
+    /* Wrap the LLVM context in a thread safe context. */
+    comp_ctx->orc_thread_safe_context =
+        LLVMOrcCreateNewThreadSafeContextFromLLVMContext(comp_ctx->context);
+    if (!comp_ctx->orc_thread_safe_context) {
+        aot_set_last_error(
+            "Create LLVM ThreadSafeContext from LLVMContext failed.");
+        goto fail;
+    }
+#else  /* LLVM_VERSION_MAJOR < 21 */
     comp_ctx->orc_thread_safe_context = LLVMOrcCreateNewThreadSafeContext();
     if (!comp_ctx->orc_thread_safe_context) {
         aot_set_last_error("create LLVM ThreadSafeContext failed.");
@@ -2664,6 +2683,7 @@ aot_create_comp_context(const AOTCompData *comp_data, aot_comp_option_t option)
         aot_set_last_error("get context from LLVM ThreadSafeContext failed.");
         goto fail;
     }
+#endif /* LLVM_VERSION_MAJOR >= 21 */
 
     if (!(comp_ctx->builder = LLVMCreateBuilderInContext(comp_ctx->context))) {
         aot_set_last_error("create LLVM builder failed.");
@@ -3095,6 +3115,15 @@ aot_create_comp_context(const AOTCompData *comp_data, aot_comp_option_t option)
                 aot_set_last_error("llvm get host cpu name failed.");
                 goto fail;
             }
+            /* Also pin the host CPU's actually-enabled features. The CPU name
+             * alone (e.g. "znver4") makes LLVM enable every feature that model
+             * implies, including AVX-512; but a virtualized host can have those
+             * masked out of cpuid, so without the real feature string the AOT
+             * code may emit instructions the running CPU rejects with SIGILL.
+             * LLVMGetHostCPUFeatures() reflects what is actually enabled, and
+             * this mirrors the JIT target-machine setup. */
+            if (!features)
+                features = features_new = LLVMGetHostCPUFeatures();
         }
         else if (triple) {
             /* Normalize a target triple */
@@ -3392,20 +3421,9 @@ aot_create_comp_context(const AOTCompData *comp_data, aot_comp_option_t option)
     }
 
     if (option->enable_simd) {
-        char *tmp;
-        bool check_simd_ret;
-
         comp_ctx->enable_simd = true;
 
-        if (!(tmp = LLVMGetTargetMachineCPU(comp_ctx->target_machine))) {
-            aot_set_last_error("get CPU from Target Machine fail");
-            goto fail;
-        }
-
-        check_simd_ret =
-            aot_check_simd_compatibility(comp_ctx->target_arch, tmp);
-        LLVMDisposeMessage(tmp);
-        if (!check_simd_ret) {
+        if (!aot_check_simd_compatibility(comp_ctx->target_machine)) {
             aot_set_last_error("SIMD compatibility check failed, "
                                "try adding --cpu=<cpu> to specify a cpu "
                                "or adding --disable-simd to disable SIMD");
@@ -3479,6 +3497,9 @@ fail:
 
     if (cpu_new)
         LLVMDisposeMessage(cpu_new);
+
+    if (features_new)
+        LLVMDisposeMessage(features_new);
 
     if (!ret)
         aot_destroy_comp_context(comp_ctx);

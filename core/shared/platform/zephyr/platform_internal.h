@@ -7,24 +7,7 @@
 #ifndef _PLATFORM_INTERNAL_H
 #define _PLATFORM_INTERNAL_H
 
-/*
- * Modern Zephyr uses zephyr/ namespace.
- *
- * Note: Cannot use KERNEL_VERSION_NUMBER here as it's defined in version.h
- * which we're trying to include. Must use feature detection instead.
- */
-#ifdef __has_include
-#if __has_include(<zephyr/autoconf.h>)
-#include <zephyr/autoconf.h>
-#include <zephyr/version.h>
-#else
-#include <autoconf.h>
-#include <version.h>
-#endif
-#else
-#include <autoconf.h>
-#include <version.h>
-#endif
+#include "zephyr_version.h"
 
 #if KERNEL_VERSION_NUMBER < 0x030200 /* version 3.2.0 */
 #include <zephyr.h>
@@ -47,6 +30,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+/* for struct timespec, used by os_timespec below */
+#include <time.h>
 
 #ifndef CONFIG_NET_BUF_USER_DATA_SIZE
 #define CONFIG_NET_BUF_USER_DATA_SIZE 0
@@ -73,7 +58,6 @@
 
 #ifdef CONFIG_USERSPACE
 #include <zephyr/sys/mutex.h>
-#include <zephyr/sys/sem.h>
 #endif /* end of CONFIG_USERSPACE */
 
 #if KERNEL_VERSION_NUMBER >= 0x030300 /* version 3.3.0 */
@@ -116,10 +100,17 @@
 #define STDERR_FILENO 2
 #endif
 
-/* Synchronization primitives for usermode.
- * The macros are prefixed with 'z' because when building
- * with WAMR_BUILD_LIBC_WASI the same functions are defined,
- * and used in the sandboxed-system-primitives (see locking.h)
+/*
+ * Internal WAMR metadata locks.
+ *
+ * In userspace, the statically stored thread-pool lock lives in a
+ * WAMR-accessible application-memory partition. sys_mutex supports that
+ * placement without turning the lock into a granted kernel object. This is
+ * separate from userspace os_mutex_* and os_cond_*: those APIs expose opaque
+ * handles backed by the application-provided k_mutex/k_condvar pools.
+ *
+ * The macros are prefixed with 'z' because WAMR_BUILD_LIBC_WASI defines
+ * similarly named locking helpers in sandboxed-system-primitives/locking.h.
  */
 #ifdef CONFIG_USERSPACE
 #define zmutex_t struct sys_mutex
@@ -127,22 +118,11 @@
 #define zmutex_lock(mtx, timeout) sys_mutex_lock(mtx, timeout)
 #define zmutex_unlock(mtx) sys_mutex_unlock(mtx)
 
-#define zsem_t struct sys_sem
-#define zsem_init(sem, init_count, limit) sys_sem_init(sem, init_count, limit)
-#define zsem_give(sem) sys_sem_give(sem)
-#define zsem_take(sem, timeout) sys_sem_take(sem, timeout)
-#define zsem_count_get(sem) sys_sem_count_get(sem)
 #else /* else of CONFIG_USERSPACE */
 #define zmutex_t struct k_mutex
 #define zmutex_init(mtx) k_mutex_init(mtx)
 #define zmutex_lock(mtx, timeout) k_mutex_lock(mtx, timeout)
 #define zmutex_unlock(mtx) k_mutex_unlock(mtx)
-
-#define zsem_t struct k_sem
-#define zsem_init(sem, init_count, limit) k_sem_init(sem, init_count, limit)
-#define zsem_give(sem) k_sem_give(sem)
-#define zsem_take(sem, timeout) k_sem_take(sem, timeout)
-#define zsem_count_get(sem) k_sem_count_get(sem)
 #endif /* end of CONFIG_USERSPACE */
 
 #define BH_APPLET_PRESERVED_STACK_SIZE (2 * BH_KB)
@@ -150,19 +130,28 @@
 /* Default thread priority */
 #define BH_THREAD_DEFAULT_PRIORITY 7
 
-typedef struct k_thread korp_thread;
-typedef korp_thread *korp_tid;
+/*
+ * WAMR thread identifiers are opaque values with a type distinct from
+ * Zephyr k_tid_t. A WAMR-created worker is identified by an odd generation
+ * handle; any other caller (an application thread) is identified by its own
+ * k_tid_t value. Never dereference a korp_tid or pass it to k_thread_* APIs.
+ *
+ * The os_thread_* functions manage WAMR workers only, and only while the
+ * runtime is initialized. Applications manage their own threads with
+ * k_thread_*. See "Thread model" in product-mini/platforms/zephyr/README.md.
+ */
+struct korp_thread_handle;
+typedef struct korp_thread_handle *korp_tid;
+#ifdef CONFIG_USERSPACE
+struct korp_mutex_handle;
+struct korp_cond_handle;
+typedef struct korp_mutex_handle *korp_mutex;
+typedef struct korp_cond_handle *korp_cond;
+#else
 typedef zmutex_t korp_mutex;
+typedef struct k_condvar korp_cond;
+#endif /* CONFIG_USERSPACE */
 typedef unsigned int korp_sem;
-
-/* korp_rwlock is used in platform_api_extension.h,
-   we just define the type to make the compiler happy */
-struct os_thread_wait_node;
-typedef struct os_thread_wait_node *os_thread_wait_list;
-typedef struct korp_cond {
-    zmutex_t wait_list_lock;
-    os_thread_wait_list thread_wait_list;
-} korp_cond;
 
 typedef struct {
     struct k_mutex mtx; // Mutex for exclusive access
@@ -177,10 +166,6 @@ typedef struct {
 // 	struct k_sem reader_active; /* blocks WR till reader has acquired lock */
 // 	k_tid_t wr_owner;
 // };
-
-#ifndef Z_TIMEOUT_MS
-#define Z_TIMEOUT_MS(ms) ms
-#endif
 
 /* clang-format off */
 void abort(void);
@@ -278,8 +263,15 @@ typedef struct zephyr_fs_desc {
 
 // definition of zephyr_handle
 typedef struct zephyr_handle {
-    int fd;
-    bool is_sock;
+    int fd; // virtual fd number (0=stdin, 1=stdout, 2=stderr) or desc_array
+            // index
+    bool is_sock;  // true if this is a socket
+    bool is_stdio; // true if this is a stdio handle (stdin/stdout/stderr)
+    int raw_fd;    // Zephyr file descriptor used by the stdio handle, or -1
+    /* Timeouts of a socket in milliseconds, or -1 if there is none. Zephyr can
+     * set them in the socket, but not read them back. */
+    int recv_timeout_ms;
+    int send_timeout_ms;
 } zephyr_handle;
 
 typedef struct zephyr_handle *os_file_handle;
@@ -301,6 +293,60 @@ typedef unsigned int os_nfds_t;
 #define POLLNVAL ZSOCK_POLLNVAL
 
 #define FIONREAD ZFD_IOCTL_FIONREAD
+
+/* See zephyr_blocking_op.c */
+#if WASM_DISABLE_WAKEUP_BLOCKING_OP == 0 && WASM_ENABLE_LIBC_WASI != 0 \
+    && defined(CONFIG_ZVFS_EVENTFD)
+#define OS_ENABLE_WAKEUP_BLOCKING_OP
+#endif
+
+struct __wasi_iovec_t;
+struct __wasi_ciovec_t;
+
+/**
+ * Read from a socket, or write to it, for os_readv() and os_writev().
+ *
+ * @return the number of bytes, or -1 and errno is set
+ */
+int
+zephyr_socket_readv(struct zephyr_handle *socket,
+                    const struct __wasi_iovec_t *iov, int iovcnt);
+
+int
+zephyr_socket_writev(struct zephyr_handle *socket,
+                     const struct __wasi_ciovec_t *iov, int iovcnt);
+
+/**
+ * Wait until an operation on a Zephyr file descriptor does not block, in a way
+ * that can be interrupted by os_wakeup_blocking_op().
+ *
+ * @param fd the Zephyr file descriptor
+ * @param events POLLIN or POLLOUT
+ * @param timeout timeout in milliseconds, or -1 to wait forever
+ *
+ * @return 1 if it is ready, 0 if this is not known and the operation itself has
+ * to wait or fail, -1 otherwise and errno is set
+ */
+int
+zephyr_wait_fd(int fd, short events, int timeout);
+
+/**
+ * Like zephyr_wait_fd(), but no other thread can use the readiness before
+ * zephyr_unlock_fd(). So the operation does not block, even if several threads
+ * wait for the same file descriptor.
+ *
+ * @param fd the Zephyr file descriptor
+ * @param events POLLIN or POLLOUT
+ * @param locked set to true if zephyr_unlock_fd() has to be called after the
+ * operation
+ *
+ * @return 0 if the operation can be tried, -1 otherwise and errno is set
+ */
+int
+zephyr_wait_and_lock_fd(int fd, short events, bool *locked);
+
+void
+zephyr_unlock_fd(bool locked);
 
 typedef struct timespec os_timespec;
 

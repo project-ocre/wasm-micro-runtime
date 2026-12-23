@@ -10,30 +10,23 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
-CLANG_FORMAT_CMD = "clang-format-14"
-GIT_CLANG_FORMAT_CMD = "git-clang-format-14"
-
-# glob style patterns
-EXCLUDE_PATHS = [
-    "**/.git/*",
-    "**/.github/*",
-    "**/.vscode/*",
-    "**/build/*",
-    "**/build-scripts/*",
-    "**/ci/*",
-    "**/core/deps/*",
-    "**/doc/*",
-    "**/samples/wasm-c-api/src/*.*",
-    "**/samples/workload/*",
-    "**/test-tools/wasi-sdk/*",
-    "**/tests/wamr-test-suites/workspace/*",
-]
+CLANG_FORMAT_CMD = "clang-format-21"
+GIT_CLANG_FORMAT_CMD = "git-clang-format-21"
 
 C_SUFFIXES = [".c", ".cc", ".cpp", ".h"]
 INVALID_DIR_NAME_SEGMENT = r"([a-zA-Z0-9]+\_[a-zA-Z0-9]+)"
 INVALID_FILE_NAME_SEGMENT = r"([a-zA-Z0-9]+\-[a-zA-Z0-9]+)"
+
+# License header requirements. Only the SPDX identifier and the presence of a
+# copyright line are enforced: the year and the copyright holder vary per
+# contributor and checking them would only produce noise.
+SPDX_ID = "Apache-2.0 WITH LLVM-exception"
+LICENSE_HEADER_SCAN_LINES = 10
+LICENSED_SUFFIXES = C_SUFFIXES + [".py", ".sh", ".cmake"]
+LICENSED_FILE_NAMES = ["CMakeLists.txt"]
 
 
 def locate_command(command: str) -> bool:
@@ -42,14 +35,6 @@ def locate_command(command: str) -> bool:
         return False
 
     return True
-
-
-def is_excluded(path: str) -> bool:
-    path = Path(path).resolve()
-    for exclude_path in EXCLUDE_PATHS:
-        if path.match(exclude_path):
-            return True
-    return False
 
 
 def pre_flight_check(root: Path) -> bool:
@@ -92,29 +77,29 @@ def run_clang_format(file_path: Path, root: Path) -> bool:
 
 def run_clang_format_diff(root: Path, commits: str) -> bool:
     """
-    Use `clang-format-14` or `git-clang-format-14` to check code format of
+    Use `clang-format-21` or `git-clang-format-21` to check code format of
     the PR, with a commit range specified. It is required to format the
     code before committing the PR, or it might fail to pass the CI check:
 
-    1. Install clang-format-14.0.0
+    1. Install clang-format-21
 
     You can download the package from
     https://github.com/llvm/llvm-project/releases
     and install it.
 
     For Debian/Ubuntu, we can probably use
-    `sudo apt-get install clang-format-14`.
+    `sudo apt-get install clang-format-21`.
 
-    Homebrew has it as a part of llvm@14.
+    Homebrew has it as a part of llvm@21.
     ```shell
-    brew install llvm@14
-    /usr/local/opt/llvm@14/bin/clang-format
+    brew install llvm@21
+    /usr/local/opt/llvm@21/bin/clang-format
     ```
 
     2. Format the C/C++ source file
     ``` shell
     cd path/to/wamr/root
-    clang-format-14 --style file -i path/to/file
+    clang-format-21 --style file -i path/to/file
     ```
 
     The code wrapped by `/* clang-format off */` and `/* clang-format on */`
@@ -154,9 +139,8 @@ def run_clang_format_diff(root: Path, commits: str) -> bool:
         for summary in [x for x in diff_content if x.startswith("diff --git")]:
             # b/path/to/file -> path/to/file
             with_invalid_format = re.split(r"\s+", summary)[-1][2:]
-            if not is_excluded(with_invalid_format):
-                print(f"--- {with_invalid_format} failed on code style checking.")
-                found = True
+            print(f"--- {with_invalid_format} failed on code style checking.")
+            found = True
         else:
             return not found
     except subprocess.CalledProcessError:
@@ -201,6 +185,48 @@ def check_file_name(path: Path) -> bool:
     return not m
 
 
+def needs_license_header(path: Path) -> bool:
+    return path.suffix in LICENSED_SUFFIXES or path.name in LICENSED_FILE_NAMES
+
+
+def has_license_header(path: Path) -> bool:
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            head = "".join(next(f, "") for _ in range(LICENSE_HEADER_SCAN_LINES))
+    except OSError:
+        return False
+
+    return f"SPDX-License-Identifier: {SPDX_ID}" in head and "Copyright (C)" in head
+
+
+def has_license_header_in_index(root: Path, path: str) -> bool:
+    try:
+        staged_content = subprocess.check_output(
+            ["git", "show", f":{path}"],
+            cwd=root,
+            universal_newlines=True,
+            errors="ignore",
+        )
+    except subprocess.CalledProcessError:
+        return False
+
+    head = "\n".join(staged_content.splitlines()[:LICENSE_HEADER_SCAN_LINES])
+    return f"SPDX-License-Identifier: {SPDX_ID}" in head and "Copyright (C)" in head
+
+
+def get_staged_paths(root: Path, diff_filter: str) -> list:
+    try:
+        output = subprocess.check_output(
+            ["git", "diff", "--cached", "--name-only", f"--diff-filter={diff_filter}"],
+            cwd=root,
+            universal_newlines=True,
+        )
+    except subprocess.CalledProcessError:
+        return []
+
+    return [line for line in output.splitlines() if line]
+
+
 def parse_commits_range(root: Path, commits: str) -> list:
     GIT_LOG_CMD = f"git log --pretty='%H' {commits}"
     try:
@@ -219,20 +245,17 @@ def analysis_new_item_name(root: Path, commit: str) -> bool:
 
     For any directory name in the repo,  it is required to use '-' to replace '_'.
     """
-    GIT_SHOW_CMD = f"git show --oneline --name-status --diff-filter A {commit}"
+    GIT_DIFF_CMD = f"git diff --name-status --diff-filter=A {commit}"
     try:
         invalid_items = True
         output = subprocess.check_output(
-            shlex.split(GIT_SHOW_CMD), cwd=root, universal_newlines=True
+            shlex.split(GIT_DIFF_CMD), cwd=root, universal_newlines=True
         )
         if not output:
             return True
 
-        NEW_FILE_PATTERN = "^A\s+(\S+)"
-        for line_no, line in enumerate(output.split("\n")):
-            # bypass the first line, usually it is the commit description
-            if line_no == 0:
-                continue
+        NEW_FILE_PATTERN = r"^A\s+(\S+)"
+        for line in output.split("\n"):
 
             if not line:
                 continue
@@ -241,15 +264,13 @@ def analysis_new_item_name(root: Path, commit: str) -> bool:
             if not match:
                 continue
 
-            new_item = match.group(1)
-            new_item = Path(new_item).resolve()
+            new_item = root.joinpath(match.group(1)).resolve()
 
-            if new_item.is_file():
-                if not check_file_name(new_item):
-                    invalid_items = False
-                    continue
+            if not check_file_name(new_item):
+                invalid_items = False
+                continue
 
-                new_item = new_item.parent
+            new_item = new_item.parent
 
             if not check_dir_name(new_item, root):
                 invalid_items = False
@@ -259,6 +280,196 @@ def analysis_new_item_name(root: Path, commit: str) -> bool:
 
     except subprocess.CalledProcessError:
         return False
+
+
+def analysis_new_item_license(root: Path, commits: str) -> bool:
+    """
+    Every new source file needs a license header within its first 10 lines:
+
+        /*
+         * Copyright (C) 2019 Intel Corporation.  All rights reserved.
+         * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+         */
+
+    Use the comment syntax of the language, '#' for .py, .sh and .cmake files.
+
+    Only files added by this PR are checked. The copyright year and holder are
+    not enforced.
+    """
+    GIT_DIFF_CMD = f"git diff --name-only --diff-filter=A {commits}"
+    try:
+        output = subprocess.check_output(
+            shlex.split(GIT_DIFF_CMD), cwd=root, universal_newlines=True
+        )
+    except subprocess.CalledProcessError:
+        return False
+
+    missing = []
+    for name in output.split("\n"):
+        if not name:
+            continue
+
+        new_file = root.joinpath(name)
+        if not new_file.is_file():
+            continue
+
+        if needs_license_header(new_file) and not has_license_header(new_file):
+            missing.append(name)
+
+    for name in missing:
+        print(f"--- missing license header in {name}")
+
+    return not missing
+
+
+def analysis_staged_new_item_name(root: Path) -> bool:
+    added_files = get_staged_paths(root, "A")
+    if not added_files:
+        return True
+
+    invalid_items = False
+    for name in added_files:
+        new_item = root.joinpath(name).resolve()
+
+        if not check_file_name(new_item):
+            invalid_items = True
+            continue
+        new_item = new_item.parent
+
+        if not check_dir_name(new_item, root):
+            invalid_items = True
+
+    return not invalid_items
+
+
+def analysis_staged_new_item_license(root: Path) -> bool:
+    added_files = get_staged_paths(root, "A")
+    if not added_files:
+        return True
+
+    missing = []
+    for name in added_files:
+        new_file = root.joinpath(name)
+        if not new_file.is_file():
+            continue
+
+        if needs_license_header(new_file) and not has_license_header_in_index(
+            root, name
+        ):
+            missing.append(name)
+
+    for name in missing:
+        print(f"--- missing license header in {name}")
+
+    return not missing
+
+
+def check_clang_format_config(root: Path) -> bool:
+    try:
+        subprocess.check_output(
+            shlex.split(f"{CLANG_FORMAT_CMD} --dump-config"), cwd=root
+        )
+        return True
+    except subprocess.CalledProcessError:
+        print(f"Might have a typo in .clang-format")
+        return False
+
+
+def run_staged_clang_format_diff(root: Path) -> bool:
+    staged_files = [
+        path
+        for path in get_staged_paths(root, "ACMR")
+        if Path(path).suffix in C_SUFFIXES
+    ]
+    if not staged_files:
+        print("--- clang-format: skipped (no staged C/C++ files)")
+        return True
+
+    if not locate_command(CLANG_FORMAT_CMD):
+        print(f"--- clang-format: skipped ({CLANG_FORMAT_CMD} not found)")
+        return True
+
+    if not locate_command(GIT_CLANG_FORMAT_CMD):
+        print(f"--- clang-format: skipped ({GIT_CLANG_FORMAT_CMD} not found)")
+        return True
+
+    if not check_clang_format_config(root):
+        return False
+
+    # git-clang-format diffs the index against HEAD, so it cannot run before
+    # the first commit. The coding-guidelines CI job likewise only checks
+    # against a real base commit and treats an empty commit range as "nothing
+    # to check" (Quit since there is no commit to check with), so skip here
+    # with a message for consistency.
+    try:
+        subprocess.check_output(
+            ["git", "rev-parse", "--verify", "HEAD"],
+            cwd=root,
+            stderr=subprocess.DEVNULL,
+        )
+    except subprocess.CalledProcessError:
+        print("--- clang-format: skipped (no HEAD commit to check against)")
+        return True
+
+    command = [
+        GIT_CLANG_FORMAT_CMD,
+        "-v",
+        "--binary",
+        shutil.which(CLANG_FORMAT_CMD),
+        "--style",
+        "file",
+        "--extensions",
+        "c,cpp,h",
+        "--diff",
+        "--staged",
+        "--",
+        *staged_files,
+    ]
+    p = subprocess.Popen(
+        command,
+        cwd=root,
+        stdout=subprocess.PIPE,
+        stderr=None,
+        stdin=None,
+        universal_newlines=True,
+    )
+
+    stdout, _ = p.communicate()
+    if p.returncode != 0:
+        return False
+
+    if not stdout.startswith("diff --git"):
+        return True
+
+    found = False
+    for summary in [x for x in stdout.splitlines() if x.startswith("diff --git")]:
+        with_invalid_format = re.split(r"\s+", summary)[-1][2:]
+        print(f"--- {with_invalid_format} failed on code style checking.")
+        print(f"    Run: {CLANG_FORMAT_CMD} --style=file -i {with_invalid_format}")
+        found = True
+
+    return not found
+
+
+def process_staged_changes(root: Path) -> bool:
+    if not get_staged_paths(root, "ACMR"):
+        print("--- coding guidelines: skipped (no staged files)")
+        return True
+
+    found = False
+    if not analysis_staged_new_item_name(root):
+        print(f"{analysis_new_item_name.__doc__}")
+        found = True
+
+    if not analysis_staged_new_item_license(root):
+        print(f"{analysis_new_item_license.__doc__}")
+        found = True
+
+    if not run_staged_clang_format_diff(root):
+        print(f"{run_clang_format_diff.__doc__}")
+        found = True
+
+    return not found
 
 
 def process_entire_pr(root: Path, commits: str) -> bool:
@@ -278,6 +489,10 @@ def process_entire_pr(root: Path, commits: str) -> bool:
         print(f"{analysis_new_item_name.__doc__}")
         found = True
 
+    if not analysis_new_item_license(root, commits):
+        print(f"{analysis_new_item_license.__doc__}")
+        found = True
+
     if not run_clang_format_diff(root, commits):
         print(f"{run_clang_format_diff.__doc__}")
         found = True
@@ -292,9 +507,17 @@ def main() -> int:
     parser.add_argument(
         "-c", "--commits", default=None, help="Commit range in the form: a..b"
     )
+    parser.add_argument(
+        "--staged",
+        action="store_true",
+        help="Check staged changes in the git index for a pre-commit hook",
+    )
     options = parser.parse_args()
 
     wamr_root = Path(__file__).parent.joinpath("..").resolve()
+
+    if options.staged:
+        return process_staged_changes(wamr_root)
 
     if not pre_flight_check(wamr_root):
         return False
@@ -325,6 +548,33 @@ class TestCheck(unittest.TestCase):
             "/root/Workspace/core/shared/platform/esp-idf/espid_memmap.c"
         )
         self.assertTrue(check_file_name(new_file_path))
+
+    def test_check_docs_file_name_failed(self):
+        new_file_path = Path("/root/Workspace/.docs/2026-08-27-pre-commit-hook-plan.md")
+        self.assertFalse(check_file_name(new_file_path))
+
+    def test_needs_license_header(self):
+        self.assertTrue(needs_license_header(Path("core/iwasm/common/wasm_c_api.c")))
+        self.assertTrue(needs_license_header(Path("product-mini/CMakeLists.txt")))
+        self.assertFalse(needs_license_header(Path("README.md")))
+
+    def test_has_license_header_pass(self):
+        wamr_root = Path(__file__).parent.joinpath("..").resolve()
+        self.assertTrue(
+            has_license_header(wamr_root.joinpath("core/iwasm/include/wasm_export.h"))
+        )
+
+    def test_has_license_header_failed(self):
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".c", delete=False
+        ) as probe_file:
+            probe_file.write("int main(void) { return 0; }\n")
+            probe = Path(probe_file.name)
+
+        try:
+            self.assertFalse(has_license_header(probe))
+        finally:
+            probe.unlink()
 
 
 if __name__ == "__main__":

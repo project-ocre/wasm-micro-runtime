@@ -187,9 +187,16 @@ typedef union MemAllocOption {
         uint32_t heap_size;
     } pool;
     struct {
-        /* the function signature is varied when
-        WASM_MEM_ALLOC_WITH_USER_DATA and
-        WASM_MEM_ALLOC_WITH_USAGE are defined */
+        /* Used only with Alloc_With_Allocator. Base signatures, leading
+           parameters depend on build options, see doc/build_wamr.md:
+           void *malloc_func(unsigned int size);
+               allocate size bytes, return NULL on failure
+           void *realloc_func(void *ptr, unsigned int size);
+               resize the block at ptr to size, ptr may be NULL and then
+               behaves as malloc_func, return NULL on failure and keep the
+               old block valid
+           void free_func(void *ptr);
+               free the block at ptr, ptr may be NULL and then does nothing */
         void *malloc_func;
         void *realloc_func;
         void *free_func;
@@ -421,6 +428,22 @@ wasm_runtime_destroy(void);
  */
 WASM_RUNTIME_API_EXTERN void *
 wasm_runtime_malloc(unsigned int size);
+
+/**
+ * Allocate memory with specified alignment from runtime memory environment.
+ * This function mimics aligned_alloc() behavior in WebAssembly context.
+ *
+ * Note: Only supported in POOL memory mode. Other modes will return NULL.
+ * Note: Allocated memory cannot be reallocated with wasm_runtime_realloc().
+ *
+ * @param size bytes need to allocate (must be multiple of alignment)
+ * @param alignment alignment requirement (must be power of 2, >= 8, <= page
+ * size)
+ *
+ * @return the pointer to aligned memory allocated, or NULL on failure
+ */
+WASM_RUNTIME_API_EXTERN void *
+wasm_runtime_aligned_alloc(unsigned int size, unsigned int alignment);
 
 /**
  * Reallocate memory from runtime memory environment
@@ -763,6 +786,10 @@ wasm_runtime_instantiation_args_set_host_managed_heap_size(
 WASM_RUNTIME_API_EXTERN void
 wasm_runtime_instantiation_args_set_max_memory_pages(
     struct InstantiationArgs2 *p, uint32_t v);
+
+WASM_RUNTIME_API_EXTERN void
+wasm_runtime_instantiation_args_set_custom_data(struct InstantiationArgs2 *p,
+                                                void *custom_data);
 
 WASM_RUNTIME_API_EXTERN void
 wasm_runtime_instantiation_args_set_wasi_arg(struct InstantiationArgs2 *p,
