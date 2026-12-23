@@ -315,6 +315,22 @@ typedef unsigned int os_nfds_t;
 #define OS_ENABLE_WAKEUP_BLOCKING_OP
 #endif
 
+struct __wasi_iovec_t;
+struct __wasi_ciovec_t;
+
+/**
+ * Read from a socket, or write to it, for os_readv() and os_writev().
+ *
+ * @return the number of bytes, or -1 and errno is set
+ */
+int
+zephyr_socket_readv(struct zephyr_handle *socket,
+                    const struct __wasi_iovec_t *iov, int iovcnt);
+
+int
+zephyr_socket_writev(struct zephyr_handle *socket,
+                     const struct __wasi_ciovec_t *iov, int iovcnt);
+
 /**
  * Wait until an operation on a Zephyr file descriptor does not block, in a way
  * that can be interrupted by os_wakeup_blocking_op().

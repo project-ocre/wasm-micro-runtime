@@ -276,6 +276,16 @@ os_fstatat(os_file_handle handle, const char *path,
 __wasi_errno_t
 os_file_get_fdflags(os_file_handle handle, __wasi_fdflags_t *flags)
 {
+    if (handle->is_sock) {
+        int f = zsock_fcntl(handle->fd, ZVFS_F_GETFL, 0);
+        if (f < 0) {
+            return __WASI_EBADF;
+        }
+
+        *flags = (f & ZVFS_O_NONBLOCK) != 0 ? __WASI_FDFLAG_NONBLOCK : 0;
+        return __WASI_ESUCCESS;
+    }
+
     struct zephyr_fs_desc *ptr = NULL;
 
     if (os_is_virtual_fd(handle->fd)) {
@@ -301,6 +311,21 @@ os_file_get_fdflags(os_file_handle handle, __wasi_fdflags_t *flags)
 __wasi_errno_t
 os_file_set_fdflags(os_file_handle handle, __wasi_fdflags_t flags)
 {
+    if (handle->is_sock) {
+        int f = zsock_fcntl(handle->fd, ZVFS_F_GETFL, 0);
+        if (f < 0) {
+            return __WASI_EBADF;
+        }
+
+        f = (flags & __WASI_FDFLAG_NONBLOCK) != 0 ? f | ZVFS_O_NONBLOCK
+                                                  : f & ~ZVFS_O_NONBLOCK;
+        if (zsock_fcntl(handle->fd, ZVFS_F_SETFL, f) < 0) {
+            return __WASI_EBADF;
+        }
+
+        return __WASI_ESUCCESS;
+    }
+
     if (os_is_virtual_fd(handle->fd)) {
         return __WASI_ESUCCESS;
     }
@@ -325,6 +350,11 @@ os_fdatasync(os_file_handle handle)
 __wasi_errno_t
 os_fsync(os_file_handle handle)
 {
+    /* The number of a socket is not an index of desc_array */
+    if (handle->is_sock) {
+        return __WASI_EINVAL;
+    }
+
     if (os_is_virtual_fd(handle->fd)) {
         return __WASI_ESUCCESS;
     }
@@ -502,6 +532,13 @@ os_file_get_access_mode(os_file_handle handle,
                         wasi_libc_file_access_mode *access_mode)
 {
 
+    if (handle->is_sock) {
+        // for socket we can use the following code
+        // TODO: Need to determine better logic
+        *access_mode = WASI_LIBC_ACCESS_MODE_READ_WRITE;
+        return __WASI_ESUCCESS;
+    }
+
     if (handle->fd == STDIN_FILENO) {
         *access_mode = WASI_LIBC_ACCESS_MODE_READ_ONLY;
         return __WASI_ESUCCESS;
@@ -512,13 +549,6 @@ os_file_get_access_mode(os_file_handle handle,
     }
 
     struct zephyr_fs_desc *ptr = NULL;
-
-    if (handle->is_sock) {
-        // for socket we can use the following code
-        // TODO: Need to determine better logic
-        *access_mode = WASI_LIBC_ACCESS_MODE_READ_WRITE;
-        return __WASI_ESUCCESS;
-    }
 
     GET_FILE_SYSTEM_DESCRIPTOR(handle->fd, ptr);
 
@@ -580,6 +610,10 @@ __wasi_errno_t
 os_preadv(os_file_handle handle, const struct __wasi_iovec_t *iov, int iovcnt,
           __wasi_filesize_t offset, size_t *nread)
 {
+    if (handle->is_sock) {
+        return __WASI_ESPIPE;
+    }
+
     /* Positional read is not supported on stdio handles */
     if (handle->is_stdio) {
         return __WASI_ENOSYS;
@@ -622,6 +656,10 @@ __wasi_errno_t
 os_pwritev(os_file_handle handle, const struct __wasi_ciovec_t *iov, int iovcnt,
            __wasi_filesize_t offset, size_t *nwritten)
 {
+    if (handle->is_sock) {
+        return __WASI_ESPIPE;
+    }
+
     /* Positional write is not supported on stdio handles */
     if (handle->is_stdio) {
         return __WASI_ENOSYS;
@@ -691,6 +729,16 @@ os_readv(os_file_handle handle, const struct __wasi_iovec_t *iov, int iovcnt,
         return __WASI_ESUCCESS;
     }
 
+    if (handle->is_sock) {
+        int ret = zephyr_socket_readv(handle, iov, iovcnt);
+        if (ret < 0) {
+            return convert_errno(errno);
+        }
+
+        *nread = ret;
+        return __WASI_ESUCCESS;
+    }
+
     struct zephyr_fs_desc *ptr = NULL;
 
     GET_FILE_SYSTEM_DESCRIPTOR(handle->fd, ptr);
@@ -757,6 +805,16 @@ os_writev(os_file_handle handle, const struct __wasi_ciovec_t *iov, int iovcnt,
         return __WASI_ESUCCESS;
     }
 
+    if (handle->is_sock) {
+        int ret = zephyr_socket_writev(handle, iov, iovcnt);
+        if (ret < 0) {
+            return convert_errno(errno);
+        }
+
+        *nwritten = ret;
+        return __WASI_ESUCCESS;
+    }
+
     struct zephyr_fs_desc *ptr = NULL;
     GET_FILE_SYSTEM_DESCRIPTOR(handle->fd, ptr);
 
@@ -792,6 +850,9 @@ os_fallocate(os_file_handle handle, __wasi_filesize_t offset,
 __wasi_errno_t
 os_ftruncate(os_file_handle handle, __wasi_filesize_t size)
 {
+    if (handle->is_sock) {
+        return __WASI_EINVAL;
+    }
 
     if (os_is_virtual_fd(handle->fd)) {
         return __WASI_EINVAL;
@@ -977,6 +1038,9 @@ __wasi_errno_t
 os_lseek(os_file_handle handle, __wasi_filedelta_t offset,
          __wasi_whence_t whence, __wasi_filesize_t *new_offset)
 {
+    if (handle->is_sock) {
+        return __WASI_ESPIPE;
+    }
 
     if (os_is_virtual_fd(handle->fd)) {
         return __WASI_ESPIPE; // Seeking not supported on character streams
@@ -1022,6 +1086,10 @@ os_fadvise(os_file_handle handle, __wasi_filesize_t offset,
 __wasi_errno_t
 os_isatty(os_file_handle handle)
 {
+    if (handle->is_sock) {
+        return __WASI_ENOTTY;
+    }
+
     if (os_is_virtual_fd(handle->fd)) {
         return __WASI_ESUCCESS;
     }
@@ -1074,6 +1142,10 @@ os_convert_stderr_handle(os_raw_file_handle raw_stderr)
 __wasi_errno_t
 os_fdopendir(os_file_handle handle, os_dir_stream *dir_stream)
 {
+    if (handle->is_sock) {
+        return __WASI_ENOTDIR;
+    }
+
     /* Here we assume that either mdkdir or preopendir was called
      * before otherwise function will fail.
      */

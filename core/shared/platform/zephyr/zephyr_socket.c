@@ -385,29 +385,32 @@ os_socket_recv_from(bh_socket_t socket, void *buf, unsigned int len, int flags,
 {
     struct sockaddr_storage sock_addr = { 0 };
     socklen_t socklen = sizeof(sock_addr);
-    int ret, ready = 0;
     int64_t start = k_uptime_get();
-    int timeout = -1;
+    int ret, ready;
 
-    if ((flags & ZSOCK_MSG_DONTWAIT) == 0) {
-        timeout = socket->recv_timeout_ms;
-    }
-
-    do {
-        if ((flags & ZSOCK_MSG_DONTWAIT) == 0) {
-            ready = zephyr_wait_fd(socket->fd, POLLIN,
-                                   remaining_ms(timeout, start));
-            if (ready < 0) {
-                return BHT_ERROR;
-            }
+    while (true) {
+        /* Try before waiting: poll() does not tell about some errors. For
+         * example, it waits forever for a socket which is not connected. */
+        socklen = sizeof(sock_addr);
+        ret = zsock_recvfrom(socket->fd, buf, len, flags | ZSOCK_MSG_DONTWAIT,
+                             (struct sockaddr *)&sock_addr, &socklen);
+        if (ret >= 0 || errno != EAGAIN || (flags & ZSOCK_MSG_DONTWAIT) != 0) {
+            break;
         }
 
-        socklen = sizeof(sock_addr);
-        ret = zsock_recvfrom(socket->fd, buf, len,
-                             ready > 0 ? flags | ZSOCK_MSG_DONTWAIT : flags,
-                             (struct sockaddr *)&sock_addr, &socklen);
-        /* Wait again if another thread was faster */
-    } while (ret < 0 && ready > 0 && errno == EAGAIN);
+        ready = zephyr_wait_fd(socket->fd, POLLIN,
+                               remaining_ms(socket->recv_timeout_ms, start));
+        if (ready < 0) {
+            return BHT_ERROR;
+        }
+        if (ready == 0) {
+            /* There is no way to wait for it, so let the operation block */
+            socklen = sizeof(sock_addr);
+            ret = zsock_recvfrom(socket->fd, buf, len, flags,
+                                 (struct sockaddr *)&sock_addr, &socklen);
+            break;
+        }
+    }
 
     if (ret < 0) {
         return BHT_ERROR;
@@ -437,50 +440,112 @@ os_socket_send(bh_socket_t socket, const void *buf, unsigned int len)
     return zsock_send(socket->fd, buf, len, 0);
 }
 
+/* Send without blocking in the system call, if possible */
+static int
+send_and_wait(bh_socket_t socket, const void *buf, unsigned int len, int flags,
+              const struct sockaddr *addr, socklen_t socklen)
+{
+    int64_t start = k_uptime_get();
+    int ready, ret;
+
+    /* Datagrams only wait for network buffers, see below */
+    while ((flags & ZSOCK_MSG_DONTWAIT) == 0 && is_stream_socket(socket)) {
+        /* Try before waiting, see os_socket_recv_from() */
+        ret = zsock_sendto(socket->fd, buf, len, flags | ZSOCK_MSG_DONTWAIT,
+                           addr, socklen);
+        if (ret >= 0) {
+            return ret;
+        }
+        if (errno == ENOBUFS) {
+            break;
+        }
+        if (errno != EAGAIN) {
+            return BHT_ERROR;
+        }
+
+        ready = zephyr_wait_fd(socket->fd, POLLOUT,
+                               remaining_ms(socket->send_timeout_ms, start));
+        if (ready < 0) {
+            return BHT_ERROR;
+        }
+        if (ready == 0) {
+            break;
+        }
+    }
+
+    /* poll() does not tell if there are free network buffers. Without them,
+     * this waits, but at most CONFIG_NET_SOCKET_MAX_SEND_WAIT milliseconds. */
+    return zsock_sendto(socket->fd, buf, len, flags, addr, socklen);
+}
+
 int
 os_socket_send_to(bh_socket_t socket, const void *buf, unsigned int len,
                   int flags, const bh_sockaddr_t *dest_addr)
 {
     struct sockaddr_storage addr = { 0 };
     socklen_t socklen;
-    int64_t start = k_uptime_get();
-    int timeout, ready, ret;
 
     (void)bh_sockaddr_to_sockaddr(dest_addr, &addr, &socklen);
 
-    if ((flags & ZSOCK_MSG_DONTWAIT) == 0) {
-        timeout = socket->send_timeout_ms;
+    return send_and_wait(socket, buf, len, flags, (struct sockaddr *)&addr,
+                         socklen);
+}
 
-        while (true) {
-            ready = zephyr_wait_fd(socket->fd, POLLOUT,
-                                   remaining_ms(timeout, start));
-            if (ready < 0) {
-                return BHT_ERROR;
-            }
-            /* Datagrams only wait for network buffers, see below */
-            if (ready == 0 || !is_stream_socket(socket)) {
-                break;
-            }
-
-            ret = zsock_sendto(socket->fd, buf, len, flags | ZSOCK_MSG_DONTWAIT,
-                               (struct sockaddr *)&addr, socklen);
-            if (ret >= 0) {
-                return ret;
-            }
-            if (errno == ENOBUFS) {
-                break;
-            }
-            if (errno != EAGAIN) {
-                return BHT_ERROR;
-            }
-            /* Another thread was faster, wait again */
+int
+zephyr_socket_readv(bh_socket_t socket, const struct __wasi_iovec_t *iov,
+                    int iovcnt)
+{
+    for (int i = 0; i < iovcnt; i++) {
+        if (iov[i].buf_len > 0) {
+            /* Only use the first buffer. It is allowed to return less than
+             * requested, but not to block if there is already some data. */
+            return os_socket_recv_from(socket, iov[i].buf, iov[i].buf_len, 0,
+                                       NULL);
         }
     }
 
-    /* poll() does not tell if there are free network buffers. Without them,
-     * this waits, but at most CONFIG_NET_SOCKET_MAX_SEND_WAIT milliseconds. */
-    return zsock_sendto(socket->fd, buf, len, flags, (struct sockaddr *)&addr,
-                        socklen);
+    return 0;
+}
+
+int
+zephyr_socket_writev(bh_socket_t socket, const struct __wasi_ciovec_t *iov,
+                     int iovcnt)
+{
+    int ret, total = 0;
+
+    if (!is_stream_socket(socket)) {
+        /* All the buffers are a single datagram */
+        BUILD_ASSERT(sizeof(struct iovec) == sizeof(struct __wasi_ciovec_t)
+                     && offsetof(struct iovec, iov_base)
+                            == offsetof(struct __wasi_ciovec_t, buf)
+                     && offsetof(struct iovec, iov_len)
+                            == offsetof(struct __wasi_ciovec_t, buf_len));
+        struct msghdr msg = { .msg_iov = (struct iovec *)iov,
+                              .msg_iovlen = iovcnt };
+
+        return zsock_sendmsg(socket->fd, &msg, 0);
+    }
+
+    for (int i = 0; i < iovcnt; i++) {
+        if (iov[i].buf_len == 0) {
+            continue;
+        }
+
+        ret = send_and_wait(socket, iov[i].buf, iov[i].buf_len, 0, NULL, 0);
+        if (ret < 0) {
+            /* Report what was already sent, if any. The error will be reported
+             * on the next call. */
+            return total > 0 ? total : BHT_ERROR;
+        }
+
+        total += ret;
+
+        if ((size_t)ret < iov[i].buf_len) {
+            break;
+        }
+    }
+
+    return total;
 }
 
 int
