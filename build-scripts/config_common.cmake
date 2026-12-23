@@ -375,9 +375,9 @@ if (NOT DEFINED WAMR_BUILD_AOT_VALIDATOR)
 endif ()
 
 if (NOT DEFINED WAMR_BUILD_GC_CORRUPTION_CHECK)
-  # The memory allocator heap corruption check is a debugging aid, so it is
-  # off by default like every other feature.
-  set (WAMR_BUILD_GC_CORRUPTION_CHECK 0)
+  # On by default, unlike upstream: an application can write to the metadata of
+  # its own heap, so this must be checked before the runtime uses it.
+  set (WAMR_BUILD_GC_CORRUPTION_CHECK 1)
 endif ()
 
 include(${CMAKE_CURRENT_LIST_DIR}/unsupported_combination.cmake)
