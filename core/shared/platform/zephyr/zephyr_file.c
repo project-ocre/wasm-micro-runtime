@@ -92,11 +92,107 @@ static struct zephyr_fs_desc desc_array[CONFIG_WASI_MAX_OPEN_FILES];
 K_MUTEX_DEFINE(desc_array_mutex);
 
 /*
+ * Tell if `path` is a directory. This is not inlined because struct fs_dirent
+ * is large, and the callers do not need it while they use the file system.
+ */
+static __noinline __wasi_errno_t
+get_path_type(const char *path, bool *is_dir)
+{
+    struct fs_dirent entry;
+    int rc = fs_stat(path, &entry);
+
+    if (rc < 0) {
+        return convert_errno(-rc);
+    }
+
+    *is_dir = entry.type == FS_DIR_ENTRY_DIR;
+    return __WASI_ESUCCESS;
+}
+
+/*
+ * Append `path` to the directory in `abs_path`. "." and ".." are resolved here,
+ * because the file systems would follow a ".." out of the directory. There are
+ * no symbolic links in Zephyr, so the names are enough for this.
+ *
+ * `had_slash` tells if `path` ends in a way that only a directory can have.
+ */
+static __wasi_errno_t
+append_path(char *abs_path, size_t abs_path_len, const char *path,
+            bool *had_slash)
+{
+    const size_t base_len = strlen(abs_path);
+    size_t len = base_len;
+    __wasi_errno_t err;
+    bool is_dir;
+
+    *had_slash = false;
+
+    /* As on the other platforms */
+    if (path[0] == '/') {
+        return __WASI_ENOTCAPABLE;
+    }
+
+    while (true) {
+        path += strspn(path, "/");
+
+        size_t n = strcspn(path, "/");
+        if (n == 0) {
+            break;
+        }
+
+        *had_slash = path[n] == '/';
+
+        if (n == 1 && path[0] == '.') {
+            *had_slash = true;
+        }
+        else if (n == 2 && path[0] == '.' && path[1] == '.') {
+            if (len == base_len) {
+                return __WASI_ENOTCAPABLE;
+            }
+
+            /* What comes before has to exist, even if it is not used */
+            err = get_path_type(abs_path, &is_dir);
+            if (err != __WASI_ESUCCESS) {
+                return err;
+            }
+            if (!is_dir) {
+                return __WASI_ENOTDIR;
+            }
+
+            do {
+                len--;
+            } while (len > base_len && abs_path[len] != '/');
+            abs_path[len] = '\0';
+            *had_slash = true;
+        }
+        else {
+            bool separator = abs_path[len - 1] != '/';
+
+            if (len + separator + n >= abs_path_len) {
+                return __WASI_ENAMETOOLONG;
+            }
+            if (separator) {
+                abs_path[len++] = '/';
+            }
+            memcpy(abs_path + len, path, n);
+            len += n;
+            abs_path[len] = '\0';
+        }
+
+        path += n;
+    }
+
+    return __WASI_ESUCCESS;
+}
+
+/*
  * Build the absolute path of `path`, relative to the directory referred to
  * by `dir_handle`. Every directory descriptor keeps the absolute path it was
  * opened with, so a path is always resolved from its own directory: two
  * pre-opened directories (e.g. of two module instances) never share a base,
- * and a path relative to an opened subdirectory resolves inside it.
+ * and a path relative to an opened subdirectory resolves inside it. The result
+ * is always this directory or something below it, otherwise this fails with
+ * ENOTCAPABLE.
  *
  * Trailing slashes are removed from the result, so that it has the same form
  * as the paths kept in desc_array and can be compared with them. A trailing
@@ -112,10 +208,8 @@ build_absolute_path_ex(os_file_handle dir_handle, char *abs_path,
                        bool *trailing_slash)
 {
     struct zephyr_fs_desc *ptr;
-    struct fs_dirent entry;
     __wasi_errno_t err = __WASI_ESUCCESS;
-    bool had_slash = false;
-    size_t len;
+    bool had_slash = false, is_dir;
     int fd, n;
 
     abs_path[0] = '\0';
@@ -128,7 +222,7 @@ build_absolute_path_ex(os_file_handle dir_handle, char *abs_path,
     }
 
     fd = dir_handle->fd;
-    if (os_is_virtual_fd(fd)) {
+    if (dir_handle->is_sock || os_is_virtual_fd(fd)) {
         return __WASI_ENOTDIR;
     }
     if (fd < STDERR_FILENO + 1
@@ -149,33 +243,24 @@ build_absolute_path_ex(os_file_handle dir_handle, char *abs_path,
         err = __WASI_ENOTDIR;
     }
     else {
-        /* "." (or an empty path) names the directory itself */
-        if (path[0] == '\0' || strcmp(path, ".") == 0) {
-            n = snprintf(abs_path, abs_path_len, "%s", ptr->path);
-        }
-        else {
-            n = snprintf(abs_path, abs_path_len, "%s/%s", ptr->path, path);
-        }
+        n = snprintf(abs_path, abs_path_len, "%s", ptr->path);
         if (n < 0 || (size_t)n >= abs_path_len) {
-            abs_path[0] = '\0';
             err = __WASI_ENAMETOOLONG;
         }
     }
     k_mutex_unlock(&desc_array_mutex);
 
+    if (err == __WASI_ESUCCESS) {
+        err = append_path(abs_path, abs_path_len, path, &had_slash);
+    }
+
     if (err != __WASI_ESUCCESS) {
+        abs_path[0] = '\0';
         return err;
     }
 
-    /* Keep the leading '/' of a mount point such as "/" */
-    len = strlen(abs_path);
-    while (len > 1 && abs_path[len - 1] == '/') {
-        abs_path[--len] = '\0';
-        had_slash = true;
-    }
-
-    if (had_slash && fs_stat(abs_path, &entry) == 0
-        && entry.type != FS_DIR_ENTRY_DIR) {
+    if (had_slash && get_path_type(abs_path, &is_dir) == __WASI_ESUCCESS
+        && !is_dir) {
         return __WASI_ENOTDIR;
     }
 
@@ -474,6 +559,11 @@ os_open_preopendir(const char *path, os_file_handle *out)
         return __WASI_EMFILE;
     }
 
+    /* The same form as the result of build_absolute_path() */
+    for (size_t len = strlen(path); len > 1 && path[len - 1] == '/'; len--) {
+        ptr->path[len - 1] = '\0';
+    }
+
     fs_dir_t_init(&ptr->dir);
 
     rc = fs_opendir(&ptr->dir, path);
@@ -558,8 +648,7 @@ os_openat(os_file_handle handle, const char *path, __wasi_oflags_t oflags,
     int rc, index;
     struct zephyr_fs_desc *ptr = NULL;
     char abs_path[_POSIX_PATH_MAX];
-    struct fs_dirent entry;
-    bool trailing_slash;
+    bool trailing_slash, exists_as_dir;
     __wasi_errno_t err;
 
     err = build_absolute_path_ex(handle, abs_path, sizeof(abs_path), path,
@@ -573,7 +662,7 @@ os_openat(os_file_handle handle, const char *path, __wasi_oflags_t oflags,
 
     /* "name/" cannot be created as a regular file */
     if (trailing_slash && !is_dir && (oflags & __WASI_O_CREAT)
-        && fs_stat(abs_path, &entry) != 0) {
+        && get_path_type(abs_path, &exists_as_dir) != __WASI_ESUCCESS) {
         return __WASI_EISDIR;
     }
 
@@ -1120,8 +1209,8 @@ os_renameat(os_file_handle old_handle, const char *old_path,
     char abs_old_path[_POSIX_PATH_MAX];
     char abs_new_path[_POSIX_PATH_MAX];
     char *copies[CONFIG_WASI_MAX_OPEN_FILES];
-    struct fs_dirent entry;
-    bool old_slash, new_slash;
+    bool old_slash, new_slash, is_dir;
+    size_t old_len;
     __wasi_errno_t err;
     int rc;
 
@@ -1137,10 +1226,29 @@ os_renameat(os_file_handle old_handle, const char *old_path,
         return err;
     }
 
+    /* Check this first: FatFs removes the destination before it looks for the
+     * source */
+    err = get_path_type(abs_old_path, &is_dir);
+    if (err != __WASI_ESUCCESS) {
+        return err;
+    }
+
     /* A trailing slash on either name requires a directory source */
-    if ((old_slash || new_slash) && fs_stat(abs_old_path, &entry) == 0
-        && entry.type != FS_DIR_ENTRY_DIR) {
+    if ((old_slash || new_slash) && !is_dir) {
         return __WASI_ENOTDIR;
+    }
+
+    /* The file systems do not check if a directory is moved into itself. Then
+     * it would not be reachable anymore. */
+    old_len = strlen(abs_old_path);
+    if (strncmp(abs_new_path, abs_old_path, old_len) == 0) {
+        if (abs_new_path[old_len] == '\0') {
+            /* The same name, so there is nothing to do */
+            return __WASI_ESUCCESS;
+        }
+        if (abs_new_path[old_len] == '/') {
+            return __WASI_EINVAL;
+        }
     }
 
     /*
@@ -1191,8 +1299,8 @@ __wasi_errno_t
 os_unlinkat(os_file_handle handle, const char *path, bool is_dir)
 {
     char abs_path[_POSIX_PATH_MAX];
-    struct fs_dirent entry;
     __wasi_errno_t err;
+    bool exists_as_dir;
     int rc;
 
     err = build_absolute_path(handle, abs_path, sizeof(abs_path), path);
@@ -1200,14 +1308,14 @@ os_unlinkat(os_file_handle handle, const char *path, bool is_dir)
         return err;
     }
 
-    rc = fs_stat(abs_path, &entry);
-    if (rc < 0) {
-        return convert_errno(-rc);
+    err = get_path_type(abs_path, &exists_as_dir);
+    if (err != __WASI_ESUCCESS) {
+        return err;
     }
-    if (is_dir && entry.type != FS_DIR_ENTRY_DIR) {
+    if (is_dir && !exists_as_dir) {
         return __WASI_ENOTDIR;
     }
-    if (!is_dir && entry.type == FS_DIR_ENTRY_DIR) {
+    if (!is_dir && exists_as_dir) {
         return __WASI_EISDIR;
     }
 
