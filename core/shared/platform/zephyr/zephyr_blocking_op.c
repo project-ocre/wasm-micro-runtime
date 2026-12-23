@@ -23,8 +23,12 @@
 struct poll_waiter {
     struct poll_waiter *next;
     korp_tid tid;
-    int wakeup_fd;
+    int wakeup_fd; /* or -1 */
+    bool woken;
 };
+
+/* How long to wait at a time if there is no eventfd, in milliseconds */
+#define POLL_SLICE_MS 50
 
 static bool g_blocking_op_inited = false;
 static zmutex_t g_waiters_lock;
@@ -65,7 +69,8 @@ os_wakeup_blocking_op(korp_tid tid)
     zmutex_lock(&g_waiters_lock, K_FOREVER);
     for (struct poll_waiter *w = g_waiters; w != NULL; w = w->next) {
         if (w->tid == tid) {
-            if (zvfs_eventfd_write(w->wakeup_fd, 1) == 0) {
+            w->woken = true;
+            if (w->wakeup_fd < 0 || zvfs_eventfd_write(w->wakeup_fd, 1) == 0) {
                 ret = BHT_OK;
             }
             break;
@@ -98,22 +103,55 @@ remove_waiter(struct poll_waiter *waiter)
     zmutex_unlock(&g_waiters_lock);
 }
 
+/* Wait without an eventfd, checking often if we have to stop */
+static int
+poll_in_slices(os_poll_file_handle *fds, os_nfds_t nfds, int timeout)
+{
+    struct poll_waiter waiter = { .tid = os_self_thread(), .wakeup_fd = -1 };
+    int64_t start = k_uptime_get();
+    int64_t left;
+    bool woken = false;
+    int ret, saved_errno;
+
+    add_waiter(&waiter);
+
+    do {
+        left = timeout < 0 ? POLL_SLICE_MS : timeout - (k_uptime_get() - start);
+        ret = zsock_poll(fds, nfds, (int)CLAMP(left, 0, POLL_SLICE_MS));
+        saved_errno = errno;
+
+        zmutex_lock(&g_waiters_lock, K_FOREVER);
+        woken = waiter.woken;
+        zmutex_unlock(&g_waiters_lock);
+    } while (ret == 0 && !woken && (timeout < 0 || left > POLL_SLICE_MS));
+
+    remove_waiter(&waiter);
+
+    if (ret == 0 && woken) {
+        errno = EINTR;
+        return -1;
+    }
+
+    errno = saved_errno;
+    return ret;
+}
+
 int
 os_poll(os_poll_file_handle *fds, os_nfds_t nfds, int timeout)
 {
     struct zsock_pollfd pfds[CONFIG_ZVFS_POLL_MAX];
-    struct poll_waiter waiter;
+    struct poll_waiter waiter = { 0 };
     int ret, saved_errno;
 
     /* No need for the eventfd if we don't have to wait */
     ret = zsock_poll(fds, nfds, 0);
-    if (ret > 0 || timeout == 0) {
+    if (ret != 0 || timeout == 0) {
         return ret;
     }
 
     if (nfds >= CONFIG_ZVFS_POLL_MAX) {
-        errno = ENOMEM;
-        return -1;
+        /* There is no entry left for the eventfd */
+        return poll_in_slices(fds, nfds, timeout);
     }
 
     waiter.tid = os_self_thread();
