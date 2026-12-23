@@ -386,9 +386,10 @@ unless used elsewhere */
 #define BH_ENABLE_GC_VERIFY 0
 #endif
 
-/* Heap corruption check, a debugging aid, disabled by default */
+/* Heap corruption check. An application can write to the metadata of its own
+ * heap, so this must be checked before the runtime uses it. */
 #ifndef BH_ENABLE_GC_CORRUPTION_CHECK
-#define BH_ENABLE_GC_CORRUPTION_CHECK 0
+#define BH_ENABLE_GC_CORRUPTION_CHECK 1
 #endif
 
 /* Enable global heap pool if heap verification is enabled */
