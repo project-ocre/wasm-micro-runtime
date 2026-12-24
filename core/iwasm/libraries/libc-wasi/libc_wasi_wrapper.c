@@ -1030,12 +1030,43 @@ get_timeout_for_poll_oneoff(const wasi_subscription_t *in,
 
     for (i = 0; i < nsubscriptions; ++i) {
         const __wasi_subscription_t *s = &in[i];
-        if (s->u.type == __WASI_EVENTTYPE_CLOCK
-            && (s->u.u.clock.flags & __WASI_SUBSCRIPTION_CLOCK_ABSTIME) == 0) {
+        if (s->u.type == __WASI_EVENTTYPE_CLOCK) {
             timeout = min_uint64(timeout, s->u.u.clock.timeout);
         }
     }
     return timeout;
+}
+
+/* The wait is split into short ones, which need to know how much is left. So
+ * replace the absolute times by how long it is until then. */
+static wasi_errno_t
+make_clock_subscriptions_relative(wasi_subscription_t *in,
+                                  uint32 nsubscriptions)
+{
+    uint32 i = 0;
+
+    for (i = 0; i < nsubscriptions; ++i) {
+        __wasi_subscription_t *s = &in[i];
+        __wasi_timestamp_t now;
+        wasi_errno_t err;
+
+        if (s->u.type != __WASI_EVENTTYPE_CLOCK
+            || (s->u.u.clock.flags & __WASI_SUBSCRIPTION_CLOCK_ABSTIME) == 0) {
+            continue;
+        }
+
+        err = os_clock_time_get(s->u.u.clock.clock_id,
+                                s->u.u.clock.precision, &now);
+        if (err) {
+            return err;
+        }
+
+        s->u.u.clock.timeout =
+            s->u.u.clock.timeout > now ? s->u.u.clock.timeout - now : 0;
+        s->u.u.clock.flags &= ~__WASI_SUBSCRIPTION_CLOCK_ABSTIME;
+    }
+
+    return __WASI_ESUCCESS;
 }
 
 static void
@@ -1067,9 +1098,8 @@ execute_interruptible_poll_oneoff(struct fd_table *curfds,
     bool all_outs_are_type_clock;
     uint32 i;
 
-    const __wasi_timestamp_t timeout = get_timeout_for_poll_oneoff(
-                                 in, (uint32)nsubscriptions),
-                             time_quant = (__wasi_timestamp_t)1e9;
+    __wasi_timestamp_t timeout;
+    const __wasi_timestamp_t time_quant = (__wasi_timestamp_t)1e9;
     const uint64 size_to_copy =
         nsubscriptions * (uint64)sizeof(wasi_subscription_t);
     __wasi_subscription_t *in_copy = NULL;
@@ -1081,6 +1111,14 @@ execute_interruptible_poll_oneoff(struct fd_table *curfds,
     }
 
     bh_memcpy_s(in_copy, (uint32)size_to_copy, in, (uint32)size_to_copy);
+
+    err = make_clock_subscriptions_relative(in_copy, (uint32)nsubscriptions);
+    if (err) {
+        wasm_runtime_free(in_copy);
+        return err;
+    }
+
+    timeout = get_timeout_for_poll_oneoff(in_copy, (uint32)nsubscriptions);
 
     while (timeout == (__wasi_timestamp_t)-1 || elapsed <= timeout) {
         /* update timeout for clock subscription events */
