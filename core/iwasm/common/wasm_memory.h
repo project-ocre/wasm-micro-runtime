@@ -29,12 +29,12 @@ GET_LINEAR_MEMORY_SIZE(const WASMMemoryInstance *memory)
     SHARED_MEMORY_UNLOCK(memory);
     return memory_data_size;
 }
+/* The caller must have the lock, if the memory is shared. It is not taken here
+ * because it is not recursive on all the platforms. */
 static inline void
 SET_LINEAR_MEMORY_SIZE(WASMMemoryInstance *memory, uint64 size)
 {
-    SHARED_MEMORY_LOCK(memory);
     BH_ATOMIC_64_STORE(memory->memory_data_size, size);
-    SHARED_MEMORY_UNLOCK(memory);
 }
 #else
 #define GET_LINEAR_MEMORY_SIZE(memory) memory->memory_data_size
