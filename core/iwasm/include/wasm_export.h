@@ -1351,6 +1351,45 @@ WASM_RUNTIME_API_EXTERN void
 wasm_runtime_terminate(wasm_module_inst_t module_inst);
 
 /**
+ * Suspend all the threads of a WASM module instance, until
+ * wasm_runtime_resume(). This can be called from any thread, except the ones
+ * of the instance.
+ *
+ * It returns immediately. Each thread stops itself in the next place where it
+ * holds no locks of the host:
+ *
+ *  - In the interpreters, at the next branch or call.
+ *
+ *  - At the end of a call to WASI that waits, or that a program often repeats.
+ *    The call doesn't fail, and what it waits for is not lost.
+ *
+ * So code which is compiled ahead of time and never calls WASI isn't
+ * suspended.
+ *
+ * wasm_runtime_terminate() also ends an instance that is suspended. The
+ * function of wasm_runtime_interrupt() only runs after wasm_runtime_resume().
+ *
+ * It needs threading support (WASM_ENABLE_THREAD_MGR).
+ *
+ * @param module_inst the WASM module instance
+ *
+ * @return true if success, false if it isn't supported or if the instance has
+ *   no execution environment
+ */
+WASM_RUNTIME_API_EXTERN bool
+wasm_runtime_suspend(wasm_module_inst_t module_inst);
+
+/**
+ * Continue the threads that wasm_runtime_suspend() has suspended.
+ *
+ * @param module_inst the WASM module instance
+ *
+ * @return as wasm_runtime_suspend()
+ */
+WASM_RUNTIME_API_EXTERN bool
+wasm_runtime_resume(wasm_module_inst_t module_inst);
+
+/**
  * Set custom data to WASM module instance.
  * Note:
  *  If WAMR_BUILD_LIB_PTHREAD is enabled, this API
@@ -2330,6 +2369,42 @@ wasm_runtime_begin_blocking_op(wasm_exec_env_t exec_env);
 
 WASM_RUNTIME_API_EXTERN void
 wasm_runtime_end_blocking_op(wasm_exec_env_t exec_env);
+
+/*
+ * wasm_runtime_interrupt
+ *
+ * Run a function of the host in a thread of a wasm instance, as an operating
+ * system does with a signal handler. This can be called from any thread.
+ *
+ * The function runs at the end of a call from wasm to WASI. If the thread is
+ * blocked in one, the call is interrupted, and returns EINTR to wasm. If wasm
+ * doesn't call WASI, the function never runs.
+ *
+ * The function can call wasm functions with the exec_env it gets.
+ *
+ * It needs threading support (WASM_ENABLE_THREAD_MGR). If the platform
+ * doesn't have OS_ENABLE_WAKEUP_BLOCKING_OP, a blocked call isn't interrupted.
+ *
+ * Returns false if it isn't supported, or if the function of a previous call
+ * did not run yet.
+ */
+typedef void (*wasm_runtime_interrupt_callback_t)(wasm_exec_env_t exec_env,
+                                                  void *user_data);
+
+WASM_RUNTIME_API_EXTERN bool
+wasm_runtime_interrupt(wasm_exec_env_t exec_env,
+                       wasm_runtime_interrupt_callback_t callback,
+                       void *user_data);
+
+/*
+ * wasm_runtime_handle_interrupt
+ *
+ * Run the function of wasm_runtime_interrupt(), if there is one. For host
+ * functions that can block. It has to be the last thing that they do, because
+ * this can execute wasm code.
+ */
+WASM_RUNTIME_API_EXTERN void
+wasm_runtime_handle_interrupt(wasm_exec_env_t exec_env);
 
 WASM_RUNTIME_API_EXTERN bool
 wasm_runtime_set_module_name(wasm_module_t module, const char *name,

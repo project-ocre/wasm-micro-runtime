@@ -20,8 +20,10 @@
 #if WASM_ENABLE_SHARED_MEMORY != 0
 #include "../common/wasm_shared_memory.h"
 #endif
-#if WASM_ENABLE_THREAD_MGR != 0 && WASM_ENABLE_DEBUG_INTERP != 0
+#if WASM_ENABLE_THREAD_MGR != 0
 #include "../libraries/thread-mgr/thread_manager.h"
+#endif
+#if WASM_ENABLE_THREAD_MGR != 0 && WASM_ENABLE_DEBUG_INTERP != 0
 #include "../libraries/debug-engine/debug_engine.h"
 #endif
 #if WASM_ENABLE_FAST_JIT != 0
@@ -1422,33 +1424,20 @@ wasm_interp_call_func_import(WASMModuleInstance *module_inst,
         os_mutex_unlock(&exec_env->wait_lock);                         \
     } while (0)
 #else
-#if WASM_SUSPEND_FLAGS_IS_ATOMIC != 0
-/* The lock is only needed when the suspend_flags is atomic; otherwise
-   the lock is already taken at the time when SUSPENSION_LOCK() is called. */
-#define SUSPENSION_LOCK() os_mutex_lock(&exec_env->wait_lock);
-#define SUSPENSION_UNLOCK() os_mutex_unlock(&exec_env->wait_lock);
-#else
-#define SUSPENSION_LOCK()
-#define SUSPENSION_UNLOCK()
-#endif
-
-#define CHECK_SUSPEND_FLAGS()                                         \
-    do {                                                              \
-        WASM_SUSPEND_FLAGS_LOCK(exec_env->wait_lock);                 \
-        if (WASM_SUSPEND_FLAGS_GET(exec_env->suspend_flags)           \
-            & WASM_SUSPEND_FLAG_TERMINATE) {                          \
-            /* terminate current thread */                            \
-            WASM_SUSPEND_FLAGS_UNLOCK(exec_env->wait_lock);           \
-            return;                                                   \
-        }                                                             \
-        while (WASM_SUSPEND_FLAGS_GET(exec_env->suspend_flags)        \
-               & WASM_SUSPEND_FLAG_SUSPEND) {                         \
-            /* suspend current thread */                              \
-            SUSPENSION_LOCK()                                         \
-            os_cond_wait(&exec_env->wait_cond, &exec_env->wait_lock); \
-            SUSPENSION_UNLOCK()                                       \
-        }                                                             \
-        WASM_SUSPEND_FLAGS_UNLOCK(exec_env->wait_lock);               \
+#define CHECK_SUSPEND_FLAGS()                                              \
+    do {                                                                   \
+        uint32 suspend_flags;                                              \
+        WASM_SUSPEND_FLAGS_LOCK(exec_env->wait_lock);                      \
+        suspend_flags = WASM_SUSPEND_FLAGS_GET(exec_env->suspend_flags);   \
+        WASM_SUSPEND_FLAGS_UNLOCK(exec_env->wait_lock);                    \
+        if (suspend_flags                                                  \
+            & (WASM_SUSPEND_FLAG_TERMINATE | WASM_SUSPEND_FLAG_SUSPEND)) { \
+            wasm_cluster_wait_while_suspended(exec_env);                   \
+            if (wasm_cluster_is_thread_terminated(exec_env)) {             \
+                /* terminate current thread */                             \
+                return;                                                    \
+            }                                                              \
+        }                                                                  \
     } while (0)
 #endif /* WASM_ENABLE_DEBUG_INTERP */
 #endif /* WASM_ENABLE_THREAD_MGR */

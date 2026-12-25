@@ -3356,6 +3356,46 @@ wasm_runtime_terminate(WASMModuleInstanceCommon *module_inst_comm)
     wasm_set_exception(module_inst, "terminated by user");
 }
 
+#if WASM_ENABLE_THREAD_MGR != 0
+static WASMCluster *
+find_cluster(WASMModuleInstanceCommon *module_inst)
+{
+    WASMExecEnv *exec_env = wasm_clusters_search_exec_env(module_inst);
+
+    return exec_env ? wasm_exec_env_get_cluster(exec_env) : NULL;
+}
+#endif
+
+bool
+wasm_runtime_suspend(WASMModuleInstanceCommon *module_inst)
+{
+#if WASM_ENABLE_THREAD_MGR != 0
+    WASMCluster *cluster = find_cluster(module_inst);
+
+    if (cluster) {
+        wasm_cluster_suspend_all(cluster);
+        return true;
+    }
+#endif
+    (void)module_inst;
+    return false;
+}
+
+bool
+wasm_runtime_resume(WASMModuleInstanceCommon *module_inst)
+{
+#if WASM_ENABLE_THREAD_MGR != 0
+    WASMCluster *cluster = find_cluster(module_inst);
+
+    if (cluster) {
+        wasm_cluster_resume_all(cluster);
+        return true;
+    }
+#endif
+    (void)module_inst;
+    return false;
+}
+
 void
 wasm_runtime_set_custom_data_internal(
     WASMModuleInstanceCommon *module_inst_comm, void *custom_data)
