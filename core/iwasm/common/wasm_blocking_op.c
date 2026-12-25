@@ -11,6 +11,8 @@
 
 #if WASM_ENABLE_THREAD_MGR != 0
 
+#include "../libraries/thread-mgr/thread_manager.h"
+
 #define LOCK(env) WASM_SUSPEND_FLAGS_LOCK((env)->wait_lock)
 #define UNLOCK(env) WASM_SUSPEND_FLAGS_UNLOCK((env)->wait_lock)
 
@@ -29,6 +31,8 @@
 bool
 wasm_runtime_begin_blocking_op(wasm_exec_env_t env)
 {
+    wasm_cluster_wait_while_suspended(env);
+
     LOCK(env);
     bh_assert(!ISSET(env, BLOCKING));
     SET(env, BLOCKING);
@@ -51,6 +55,9 @@ wasm_runtime_end_blocking_op(wasm_exec_env_t env)
     CLR(env, BLOCKING);
     UNLOCK(env);
     os_end_blocking_op();
+    /* If it was suspended during the operation, wasm must not notice that this
+       has ended */
+    wasm_cluster_wait_while_suspended(env);
     errno = saved_errno;
 }
 
@@ -153,6 +160,9 @@ wasm_runtime_handle_interrupt(wasm_exec_env_t env)
 {
     wasm_runtime_interrupt_callback_t callback;
     void *user_data;
+
+    /* This is at the end of the calls that wait, or that a program repeats */
+    wasm_cluster_wait_while_suspended(env);
 
     LOCK(env);
     if (!ISSET(env, INTERRUPT) || ISSET(env, TERMINATE)) {

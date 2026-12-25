@@ -20,6 +20,9 @@
 #if WASM_ENABLE_SHARED_MEMORY != 0
 #include "../common/wasm_shared_memory.h"
 #endif
+#if WASM_ENABLE_THREAD_MGR != 0
+#include "../libraries/thread-mgr/thread_manager.h"
+#endif
 
 #if WASM_ENABLE_SIMDE != 0
 #include "simde/wasm/simd128.h"
@@ -1379,17 +1382,21 @@ wasm_interp_call_func_import(WASMModuleInstance *module_inst,
 #endif
 
 #if WASM_ENABLE_THREAD_MGR != 0
-#define CHECK_SUSPEND_FLAGS()                               \
-    do {                                                    \
-        WASM_SUSPEND_FLAGS_LOCK(exec_env->wait_lock);       \
-        if (WASM_SUSPEND_FLAGS_GET(exec_env->suspend_flags) \
-            & WASM_SUSPEND_FLAG_TERMINATE) {                \
-            /* terminate current thread */                  \
-            WASM_SUSPEND_FLAGS_UNLOCK(exec_env->wait_lock); \
-            return;                                         \
-        }                                                   \
-        /* TODO: support suspend and breakpoint */          \
-        WASM_SUSPEND_FLAGS_UNLOCK(exec_env->wait_lock);     \
+/* TODO: support breakpoint */
+#define CHECK_SUSPEND_FLAGS()                                              \
+    do {                                                                   \
+        uint32 suspend_flags;                                              \
+        WASM_SUSPEND_FLAGS_LOCK(exec_env->wait_lock);                      \
+        suspend_flags = WASM_SUSPEND_FLAGS_GET(exec_env->suspend_flags);   \
+        WASM_SUSPEND_FLAGS_UNLOCK(exec_env->wait_lock);                    \
+        if (suspend_flags                                                  \
+            & (WASM_SUSPEND_FLAG_TERMINATE | WASM_SUSPEND_FLAG_SUSPEND)) { \
+            wasm_cluster_wait_while_suspended(exec_env);                   \
+            if (wasm_cluster_is_thread_terminated(exec_env)) {             \
+                /* terminate current thread */                             \
+                return;                                                    \
+            }                                                              \
+        }                                                                  \
     } while (0)
 #endif
 

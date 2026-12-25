@@ -2,7 +2,8 @@
 # which has been established as Project Ocre a Series of LF Projects, LLC
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-wamr_unit_test_suite_run_modes(libc-wasi/interrupt MODES classic-interp fast-interp)
+wamr_unit_test_suite_run_modes(libc-wasi/interrupt
+  MODES classic-interp fast-interp aot)
 if(NOT WAMR_UNIT_TEST_SUITE_ENABLED)
   return()
 endif()
@@ -19,12 +20,21 @@ add_executable(libc_wasi_interrupt_test
   ${UNCOMMON_SHARED_SOURCE}
 )
 
-target_link_libraries(libc_wasi_interrupt_test ${LLVM_AVAILABLE_LIBS} gtest_main -lm -ldl -lpthread)
+target_link_libraries(libc_wasi_interrupt_test gtest_main -lm -ldl -lpthread)
 
 wamr_unit_test_compile_wat_to_wasm(
   TARGET libc_wasi_interrupt_test
   SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/interrupt.wat
   OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/interrupt.wasm
 )
+
+# The compiled code calls the functions of WASI directly
+if(WAMR_BUILD_AOT EQUAL 1)
+  wamr_unit_test_compile_wasm_to_aot(
+    TARGET libc_wasi_interrupt_test
+    INPUT ${CMAKE_CURRENT_BINARY_DIR}/interrupt.wasm
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/interrupt.aot
+  )
+endif()
 
 gtest_discover_tests(libc_wasi_interrupt_test PROPERTIES TIMEOUT 60)
