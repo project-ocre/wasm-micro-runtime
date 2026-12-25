@@ -853,6 +853,26 @@ fd_object_get(struct fd_table *curfds, struct fd_object **fo, __wasi_fd_t fd,
     return error;
 }
 
+// Same as fd_object_get(), but fails if the file descriptor is not a socket.
+static __wasi_errno_t
+sock_object_get(wasm_exec_env_t exec_env, struct fd_table *curfds,
+                struct fd_object **fo, __wasi_fd_t fd,
+                __wasi_rights_t rights_base)
+    TRYLOCKS_EXCLUSIVE(0, (*fo)->refcount)
+{
+    __wasi_errno_t error = fd_object_get(curfds, fo, fd, rights_base, 0);
+    if (error != __WASI_ESUCCESS)
+        return error;
+
+    if ((*fo)->type != __WASI_FILETYPE_SOCKET_STREAM
+        && (*fo)->type != __WASI_FILETYPE_SOCKET_DGRAM) {
+        fd_object_release(exec_env, *fo);
+        return __WASI_ENOTSOCK;
+    }
+
+    return __WASI_ESUCCESS;
+}
+
 __wasi_errno_t
 wasmtime_ssp_fd_datasync(wasm_exec_env_t exec_env, struct fd_table *curfds,
                          __wasi_fd_t fd)
@@ -2403,7 +2423,7 @@ wasi_ssp_sock_accept(wasm_exec_env_t exec_env, struct fd_table *curfds,
     bh_socket_t new_sock = os_get_invalid_handle();
     int ret;
     __wasi_errno_t error =
-        fd_object_get(curfds, &fo, fd, __WASI_RIGHT_SOCK_ACCEPT, 0);
+        sock_object_get(exec_env, curfds, &fo, fd, __WASI_RIGHT_SOCK_ACCEPT);
     if (error != __WASI_ESUCCESS) {
         goto fail;
     }
@@ -2447,8 +2467,8 @@ wasi_ssp_sock_addr_local(wasm_exec_env_t exec_env, struct fd_table *curfds,
     bh_sockaddr_t bh_addr;
     int ret;
 
-    __wasi_errno_t error =
-        fd_object_get(curfds, &fo, fd, __WASI_RIGHT_SOCK_ADDR_LOCAL, 0);
+    __wasi_errno_t error = sock_object_get(exec_env, curfds, &fo, fd,
+                                           __WASI_RIGHT_SOCK_ADDR_LOCAL);
     if (error != __WASI_ESUCCESS)
         return error;
 
@@ -2471,8 +2491,8 @@ wasi_ssp_sock_addr_remote(wasm_exec_env_t exec_env, struct fd_table *curfds,
     bh_sockaddr_t bh_addr;
     int ret;
 
-    __wasi_errno_t error =
-        fd_object_get(curfds, &fo, fd, __WASI_RIGHT_SOCK_ADDR_LOCAL, 0);
+    __wasi_errno_t error = sock_object_get(exec_env, curfds, &fo, fd,
+                                           __WASI_RIGHT_SOCK_ADDR_LOCAL);
     if (error != __WASI_ESUCCESS)
         return error;
 
@@ -2534,7 +2554,7 @@ wasi_ssp_sock_bind(wasm_exec_env_t exec_env, struct fd_table *curfds,
         return __WASI_EACCES;
     }
 
-    error = fd_object_get(curfds, &fo, fd, __WASI_RIGHT_SOCK_BIND, 0);
+    error = sock_object_get(exec_env, curfds, &fo, fd, __WASI_RIGHT_SOCK_BIND);
     if (error != __WASI_ESUCCESS)
         return error;
 
@@ -2617,7 +2637,8 @@ wasi_ssp_sock_connect(wasm_exec_env_t exec_env, struct fd_table *curfds,
         return __WASI_EACCES;
     }
 
-    error = fd_object_get(curfds, &fo, fd, __WASI_RIGHT_SOCK_CONNECT, 0);
+    error =
+        sock_object_get(exec_env, curfds, &fo, fd, __WASI_RIGHT_SOCK_CONNECT);
     if (error != __WASI_ESUCCESS) {
         return error;
     }
@@ -2640,7 +2661,7 @@ wasi_ssp_sock_get_recv_buf_size(wasm_exec_env_t exec_env,
                                 __wasi_size_t *size)
 {
     struct fd_object *fo;
-    __wasi_errno_t error = fd_object_get(curfds, &fo, fd, 0, 0);
+    __wasi_errno_t error = sock_object_get(exec_env, curfds, &fo, fd, 0);
     if (error != __WASI_ESUCCESS)
         return error;
 
@@ -2661,7 +2682,7 @@ wasi_ssp_sock_get_reuse_addr(wasm_exec_env_t exec_env, struct fd_table *curfds,
                              __wasi_fd_t fd, uint8_t *reuse)
 {
     struct fd_object *fo;
-    __wasi_errno_t error = fd_object_get(curfds, &fo, fd, 0, 0);
+    __wasi_errno_t error = sock_object_get(exec_env, curfds, &fo, fd, 0);
     if (error != __WASI_ESUCCESS)
         return error;
 
@@ -2683,7 +2704,7 @@ wasi_ssp_sock_get_reuse_port(wasm_exec_env_t exec_env, struct fd_table *curfds,
                              __wasi_fd_t fd, uint8_t *reuse)
 {
     struct fd_object *fo;
-    __wasi_errno_t error = fd_object_get(curfds, &fo, fd, 0, 0);
+    __wasi_errno_t error = sock_object_get(exec_env, curfds, &fo, fd, 0);
     if (error != __WASI_ESUCCESS)
         return error;
 
@@ -2706,7 +2727,7 @@ wasi_ssp_sock_get_send_buf_size(wasm_exec_env_t exec_env,
                                 __wasi_size_t *size)
 {
     struct fd_object *fo;
-    __wasi_errno_t error = fd_object_get(curfds, &fo, fd, 0, 0);
+    __wasi_errno_t error = sock_object_get(exec_env, curfds, &fo, fd, 0);
     if (error != __WASI_ESUCCESS)
         return error;
 
@@ -2734,7 +2755,7 @@ wasi_ssp_sock_listen(wasm_exec_env_t exec_env, struct fd_table *curfds,
     __wasi_addr_t addr;
     int ret;
     __wasi_errno_t error =
-        fd_object_get(curfds, &fo, fd, __WASI_RIGHT_SOCK_LISTEN, 0);
+        sock_object_get(exec_env, curfds, &fo, fd, __WASI_RIGHT_SOCK_LISTEN);
     if (error != __WASI_ESUCCESS)
         return error;
 
@@ -2813,7 +2834,7 @@ wasi_ssp_sock_set_recv_buf_size(wasm_exec_env_t exec_env,
                                 __wasi_size_t size)
 {
     struct fd_object *fo;
-    __wasi_errno_t error = fd_object_get(curfds, &fo, fd, 0, 0);
+    __wasi_errno_t error = sock_object_get(exec_env, curfds, &fo, fd, 0);
     if (error != __WASI_ESUCCESS)
         return error;
 
@@ -2832,7 +2853,7 @@ wasi_ssp_sock_set_reuse_addr(wasm_exec_env_t exec_env, struct fd_table *curfds,
                              __wasi_fd_t fd, uint8_t reuse)
 {
     struct fd_object *fo;
-    __wasi_errno_t error = fd_object_get(curfds, &fo, fd, 0, 0);
+    __wasi_errno_t error = sock_object_get(exec_env, curfds, &fo, fd, 0);
     if (error != __WASI_ESUCCESS)
         return error;
 
@@ -2851,7 +2872,7 @@ wasi_ssp_sock_set_reuse_port(wasm_exec_env_t exec_env, struct fd_table *curfds,
                              __wasi_fd_t fd, uint8_t reuse)
 {
     struct fd_object *fo;
-    __wasi_errno_t error = fd_object_get(curfds, &fo, fd, 0, 0);
+    __wasi_errno_t error = sock_object_get(exec_env, curfds, &fo, fd, 0);
     if (error != __WASI_ESUCCESS)
         return error;
 
@@ -2871,7 +2892,7 @@ wasi_ssp_sock_set_send_buf_size(wasm_exec_env_t exec_env,
                                 __wasi_size_t size)
 {
     struct fd_object *fo;
-    __wasi_errno_t error = fd_object_get(curfds, &fo, fd, 0, 0);
+    __wasi_errno_t error = sock_object_get(exec_env, curfds, &fo, fd, 0);
     if (error != __WASI_ESUCCESS)
         return error;
 
@@ -2907,7 +2928,7 @@ wasmtime_ssp_sock_recv_from(wasm_exec_env_t exec_env, struct fd_table *curfds,
     bh_sockaddr_t sockaddr, *sockaddr_ptr = NULL;
     int ret;
 
-    error = fd_object_get(curfds, &fo, sock, __WASI_RIGHT_FD_READ, 0);
+    error = sock_object_get(exec_env, curfds, &fo, sock, __WASI_RIGHT_FD_READ);
     if (error != 0) {
         return error;
     }
@@ -2946,7 +2967,7 @@ wasmtime_ssp_sock_send(wasm_exec_env_t exec_env, struct fd_table *curfds,
     __wasi_errno_t error;
     int ret;
 
-    error = fd_object_get(curfds, &fo, sock, __WASI_RIGHT_FD_WRITE, 0);
+    error = sock_object_get(exec_env, curfds, &fo, sock, __WASI_RIGHT_FD_WRITE);
     if (error != 0) {
         return error;
     }
@@ -2982,7 +3003,7 @@ wasmtime_ssp_sock_send_to(wasm_exec_env_t exec_env, struct fd_table *curfds,
         return __WASI_EACCES;
     }
 
-    error = fd_object_get(curfds, &fo, sock, __WASI_RIGHT_FD_WRITE, 0);
+    error = sock_object_get(exec_env, curfds, &fo, sock, __WASI_RIGHT_FD_WRITE);
     if (error != 0) {
         return error;
     }
@@ -3008,7 +3029,7 @@ wasmtime_ssp_sock_shutdown(wasm_exec_env_t exec_env, struct fd_table *curfds,
     struct fd_object *fo;
     __wasi_errno_t error;
 
-    error = fd_object_get(curfds, &fo, sock, 0, 0);
+    error = sock_object_get(exec_env, curfds, &fo, sock, 0);
     if (error != 0)
         return error;
 
@@ -3316,7 +3337,7 @@ addr_pool_destroy(struct addr_pool *addr_pool)
         struct fd_object *fo;                                          \
         __wasi_errno_t error;                                          \
         int ret;                                                       \
-        error = fd_object_get(curfds, &fo, sock, 0, 0);                \
+        error = sock_object_get(exec_env, curfds, &fo, sock, 0);       \
         if (error != 0)                                                \
             return error;                                              \
         ret = os_socket_##FUNC_NAME(fo->file_handle, option);          \
@@ -3369,7 +3390,7 @@ wasmtime_ssp_sock_set_linger(wasm_exec_env_t exec_env, struct fd_table *curfds,
     struct fd_object *fo;
     __wasi_errno_t error;
     int ret;
-    error = fd_object_get(curfds, &fo, sock, 0, 0);
+    error = sock_object_get(exec_env, curfds, &fo, sock, 0);
     if (error != 0)
         return error;
 
@@ -3387,7 +3408,7 @@ wasmtime_ssp_sock_get_linger(wasm_exec_env_t exec_env, struct fd_table *curfds,
     struct fd_object *fo;
     __wasi_errno_t error;
     int ret;
-    error = fd_object_get(curfds, &fo, sock, 0, 0);
+    error = sock_object_get(exec_env, curfds, &fo, sock, 0);
     if (error != 0)
         return error;
 
@@ -3411,7 +3432,7 @@ wasmtime_ssp_sock_set_ip_add_membership(wasm_exec_env_t exec_env,
     int ret;
     bh_ip_addr_buffer_t addr_info;
     bool is_ipv6;
-    error = fd_object_get(curfds, &fo, sock, 0, 0);
+    error = sock_object_get(exec_env, curfds, &fo, sock, 0);
     if (error != 0)
         return error;
 
@@ -3437,7 +3458,7 @@ wasmtime_ssp_sock_set_ip_drop_membership(wasm_exec_env_t exec_env,
     int ret;
     bh_ip_addr_buffer_t addr_info;
     bool is_ipv6;
-    error = fd_object_get(curfds, &fo, sock, 0, 0);
+    error = sock_object_get(exec_env, curfds, &fo, sock, 0);
     if (error != 0)
         return error;
 
@@ -3460,7 +3481,7 @@ wasmtime_ssp_sock_set_ip_multicast_loop(wasm_exec_env_t exec_env,
     struct fd_object *fo;
     __wasi_errno_t error;
     int ret;
-    error = fd_object_get(curfds, &fo, sock, 0, 0);
+    error = sock_object_get(exec_env, curfds, &fo, sock, 0);
     if (error != 0)
         return error;
 
@@ -3480,7 +3501,7 @@ wasmtime_ssp_sock_get_ip_multicast_loop(wasm_exec_env_t exec_env,
     struct fd_object *fo;
     __wasi_errno_t error;
     int ret;
-    error = fd_object_get(curfds, &fo, sock, 0, 0);
+    error = sock_object_get(exec_env, curfds, &fo, sock, 0);
     if (error != 0)
         return error;
 
