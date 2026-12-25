@@ -124,6 +124,11 @@ wasm_cluster_suspend_all_except_self(WASMCluster *cluster,
 void
 wasm_cluster_suspend_thread(WASMExecEnv *exec_env);
 
+/* To be called by the thread itself, where it holds no locks. Returns when it
+   is not suspended, or has to end. */
+void
+wasm_cluster_wait_while_suspended(WASMExecEnv *exec_env);
+
 void
 wasm_cluster_resume_thread(WASMExecEnv *exec_env);
 

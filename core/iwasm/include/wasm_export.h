@@ -1351,6 +1351,45 @@ WASM_RUNTIME_API_EXTERN void
 wasm_runtime_terminate(wasm_module_inst_t module_inst);
 
 /**
+ * Suspend all the threads of a WASM module instance, until
+ * wasm_runtime_resume(). This can be called from any thread, except the ones
+ * of the instance.
+ *
+ * It returns immediately. Each thread stops itself in the next place where it
+ * holds no locks of the host:
+ *
+ *  - In the interpreters, at the next branch or call.
+ *
+ *  - At the end of a call to WASI that waits, or that a program often repeats.
+ *    The call doesn't fail, and what it waits for is not lost.
+ *
+ * So code which is compiled ahead of time and never calls WASI isn't
+ * suspended.
+ *
+ * wasm_runtime_terminate() also ends an instance that is suspended. The
+ * function of wasm_runtime_interrupt() only runs after wasm_runtime_resume().
+ *
+ * It needs threading support (WASM_ENABLE_THREAD_MGR).
+ *
+ * @param module_inst the WASM module instance
+ *
+ * @return true if success, false if it isn't supported or if the instance has
+ *   no execution environment
+ */
+WASM_RUNTIME_API_EXTERN bool
+wasm_runtime_suspend(wasm_module_inst_t module_inst);
+
+/**
+ * Continue the threads that wasm_runtime_suspend() has suspended.
+ *
+ * @param module_inst the WASM module instance
+ *
+ * @return as wasm_runtime_suspend()
+ */
+WASM_RUNTIME_API_EXTERN bool
+wasm_runtime_resume(wasm_module_inst_t module_inst);
+
+/**
  * Set custom data to WASM module instance.
  * Note:
  *  If WAMR_BUILD_LIB_PTHREAD is enabled, this API

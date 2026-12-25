@@ -13,6 +13,11 @@
     (func $sched_yield (result i32)))
 
   (memory (export "memory") 1 10)
+  ;; What the linker of clang writes, to have a stack for each thread
+  (global $stack_pointer (mut i32) (i32.const 8192))
+  (global (export "__data_end") i32 (i32.const 4096))
+  (global (export "__heap_base") i32 (i32.const 8192))
+
   (global $signal (mut i32) (i32.const 0))
 
   ;; one iovec at 0, for the 5 bytes at 16
@@ -35,6 +40,8 @@
   ;; Returns the signal, and uses the last bytes of the memory
   (func (export "yield") (result i32)
     (loop $again
+      (i32.store (i32.const 256)
+        (i32.add (i32.load (i32.const 256)) (i32.const 1)))
       (drop (call $sched_yield))
       (br_if $again (i32.eqz (global.get $signal))))
     (i32.store
@@ -42,6 +49,13 @@
       (global.get $signal))
     (i32.load
       (i32.sub (i32.mul (memory.size) (i32.const 65536)) (i32.const 4))))
+
+  ;; Counts forever, without calling WASI. yield does it with a call.
+  (func (export "count")
+    (loop $again
+      (i32.store (i32.const 256)
+        (i32.add (i32.load (i32.const 256)) (i32.const 1)))
+      (br $again)))
 
   ;; These return the error of WASI
   (func (export "read") (result i32)

@@ -1100,6 +1100,9 @@ set_thread_cancel_flags(WASMExecEnv *exec_env)
     WASM_SUSPEND_FLAGS_FETCH_OR(exec_env->suspend_flags,
                                 WASM_SUSPEND_FLAG_TERMINATE);
 
+    /* It can be suspended */
+    os_cond_signal(&exec_env->wait_cond);
+
     os_mutex_unlock(&exec_env->wait_lock);
 
 #ifdef OS_ENABLE_WAKEUP_BLOCKING_OP
@@ -1234,8 +1237,24 @@ void
 wasm_cluster_suspend_thread(WASMExecEnv *exec_env)
 {
     /* Set the suspend flag */
+    os_mutex_lock(&exec_env->wait_lock);
     WASM_SUSPEND_FLAGS_FETCH_OR(exec_env->suspend_flags,
                                 WASM_SUSPEND_FLAG_SUSPEND);
+    os_mutex_unlock(&exec_env->wait_lock);
+}
+
+void
+wasm_cluster_wait_while_suspended(WASMExecEnv *exec_env)
+{
+    /* The flags only change with this lock. Otherwise, the signal could come
+       between looking at them and waiting, and this would wait forever. */
+    os_mutex_lock(&exec_env->wait_lock);
+    while ((WASM_SUSPEND_FLAGS_GET(exec_env->suspend_flags)
+            & (WASM_SUSPEND_FLAG_SUSPEND | WASM_SUSPEND_FLAG_TERMINATE))
+           == WASM_SUSPEND_FLAG_SUSPEND) {
+        os_cond_wait(&exec_env->wait_cond, &exec_env->wait_lock);
+    }
+    os_mutex_unlock(&exec_env->wait_lock);
 }
 
 static void
@@ -1271,9 +1290,11 @@ wasm_cluster_suspend_all_except_self(WASMCluster *cluster,
 void
 wasm_cluster_resume_thread(WASMExecEnv *exec_env)
 {
+    os_mutex_lock(&exec_env->wait_lock);
     WASM_SUSPEND_FLAGS_FETCH_AND(exec_env->suspend_flags,
                                  ~WASM_SUSPEND_FLAG_SUSPEND);
     os_cond_signal(&exec_env->wait_cond);
+    os_mutex_unlock(&exec_env->wait_lock);
 }
 
 static void
