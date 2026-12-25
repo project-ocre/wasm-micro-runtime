@@ -1274,7 +1274,8 @@ readlinkat_dup(os_file_handle handle, const char *path, size_t *p_len,
         size_t bytes_read = 0;
         char *buf;
 
-        buf = wasm_runtime_malloc((uint32)buf_len);
+        /* path_get() can append a slash */
+        buf = wasm_runtime_malloc((uint32)buf_len + 1);
         if (buf == NULL) {
             *out_buf = NULL;
             return __WASI_ENOMEM;
@@ -1536,7 +1537,7 @@ path_get(wasm_exec_env_t exec_env, struct fd_table *curfds,
         // it also contained one. Otherwise we would not throw ENOTDIR if
         // the target is not a directory.
         if (ends_with_slashes)
-            bh_strcat_s(symlink, (uint32)symlink_len, "/");
+            bh_strcat_s(symlink, (uint32)symlink_len + 1, "/");
         paths[curpath] = paths_start[curpath] = symlink;
     }
 
