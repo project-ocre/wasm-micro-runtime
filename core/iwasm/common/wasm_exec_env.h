@@ -141,6 +141,12 @@ typedef struct WASMExecEnv {
 
     void *user_data;
 
+#if WASM_ENABLE_THREAD_MGR != 0
+    /* see wasm_runtime_interrupt() */
+    void (*interrupt_callback)(struct WASMExecEnv *exec_env, void *user_data);
+    void *interrupt_user_data;
+#endif
+
     /* The boundary of native stack set by host embedder. It is used
        if it is not NULL when calling wasm functions. */
     uint8 *user_native_stack_boundary;

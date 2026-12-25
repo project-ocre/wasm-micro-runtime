@@ -1414,6 +1414,23 @@ wasm_runtime_begin_blocking_op(WASMExecEnv *exec_env);
 WASM_RUNTIME_API_EXTERN void
 wasm_runtime_end_blocking_op(WASMExecEnv *exec_env);
 
+/* See wasm_export.h */
+typedef void (*wasm_runtime_interrupt_callback_t)(WASMExecEnv *exec_env,
+                                                  void *user_data);
+
+WASM_RUNTIME_API_EXTERN bool
+wasm_runtime_interrupt(WASMExecEnv *exec_env,
+                       wasm_runtime_interrupt_callback_t callback,
+                       void *user_data);
+
+WASM_RUNTIME_API_EXTERN void
+wasm_runtime_handle_interrupt(WASMExecEnv *exec_env);
+
+/* Check if wasm_runtime_interrupt() was called, and its function did not run
+   yet */
+bool
+wasm_runtime_is_interrupted(WASMExecEnv *exec_env);
+
 void
 wasm_runtime_interrupt_blocking_op(WASMExecEnv *exec_env);
 

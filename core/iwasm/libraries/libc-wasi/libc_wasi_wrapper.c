@@ -1152,6 +1152,12 @@ execute_interruptible_poll_oneoff(struct fd_table *curfds,
                 return __WASI_ESUCCESS;
             }
         }
+
+        /* Nothing has happened yet, except for a part of the timeout */
+        if (elapsed <= timeout && wasm_runtime_is_interrupted(exec_env)) {
+            wasm_runtime_free(in_copy);
+            return __WASI_EINTR;
+        }
     }
 
     wasm_runtime_free(in_copy);
@@ -2442,25 +2448,130 @@ wasi_sched_yield(wasm_exec_env_t exec_env)
     return wasmtime_ssp_sched_yield();
 }
 
+/* During these calls, it is possible to run other code of the instance, see
+   wasm_runtime_interrupt(). They are the ones that can take long, and the ones
+   that a program without them does often.
+
+   As with the signals of POSIX, a call that waits for something returns EINTR.
+   If it did not start yet too, or a program that checks a flag before the call
+   would not see the change. The others are only interrupted if they are really
+   blocked, because many programs lose their output if a write fails. */
+#define DEFINE_WAITING(func_name, params, args)          \
+    static wasi_errno_t interruptible_##func_name params \
+    {                                                    \
+        wasi_errno_t err = __WASI_EINTR;                 \
+        if (!wasm_runtime_is_interrupted(exec_env)) {    \
+            err = wasi_##func_name args;                 \
+        }                                                \
+        wasm_runtime_handle_interrupt(exec_env);         \
+        return err;                                      \
+    }
+
+#define DEFINE_INTERRUPTIBLE(func_name, params, args)    \
+    static wasi_errno_t interruptible_##func_name params \
+    {                                                    \
+        wasi_errno_t err;                                \
+        wasm_runtime_handle_interrupt(exec_env);         \
+        err = wasi_##func_name args;                     \
+        wasm_runtime_handle_interrupt(exec_env);         \
+        return err;                                      \
+    }
+
+DEFINE_INTERRUPTIBLE(clock_time_get,
+                     (wasm_exec_env_t exec_env, wasi_clockid_t clock_id,
+                      wasi_timestamp_t precision, wasi_timestamp_t *time),
+                     (exec_env, clock_id, precision, time))
+
+DEFINE_WAITING(fd_pread,
+               (wasm_exec_env_t exec_env, wasi_fd_t fd, iovec_app_t *iovec_app,
+                uint32 iovs_len, wasi_filesize_t offset, uint32 *nread_app),
+               (exec_env, fd, iovec_app, iovs_len, offset, nread_app))
+
+DEFINE_INTERRUPTIBLE(fd_pwrite,
+                     (wasm_exec_env_t exec_env, wasi_fd_t fd,
+                      const iovec_app_t *iovec_app, uint32 iovs_len,
+                      wasi_filesize_t offset, uint32 *nwritten_app),
+                     (exec_env, fd, iovec_app, iovs_len, offset, nwritten_app))
+
+DEFINE_WAITING(fd_read,
+               (wasm_exec_env_t exec_env, wasi_fd_t fd,
+                const iovec_app_t *iovec_app, uint32 iovs_len,
+                uint32 *nread_app),
+               (exec_env, fd, iovec_app, iovs_len, nread_app))
+
+DEFINE_INTERRUPTIBLE(fd_write,
+                     (wasm_exec_env_t exec_env, wasi_fd_t fd,
+                      const iovec_app_t *iovec_app, uint32 iovs_len,
+                      uint32 *nwritten_app),
+                     (exec_env, fd, iovec_app, iovs_len, nwritten_app))
+
+DEFINE_WAITING(poll_oneoff,
+               (wasm_exec_env_t exec_env, const wasi_subscription_t *in,
+                wasi_event_t *out, uint32 nsubscriptions, uint32 *nevents_app),
+               (exec_env, in, out, nsubscriptions, nevents_app))
+
+DEFINE_WAITING(sock_accept,
+               (wasm_exec_env_t exec_env, wasi_fd_t fd, wasi_fdflags_t flags,
+                wasi_fd_t *fd_new),
+               (exec_env, fd, flags, fd_new))
+
+DEFINE_INTERRUPTIBLE(sock_connect,
+                     (wasm_exec_env_t exec_env, wasi_fd_t fd,
+                      wasi_addr_t *addr),
+                     (exec_env, fd, addr))
+
+DEFINE_WAITING(sock_recv,
+               (wasm_exec_env_t exec_env, wasi_fd_t sock, iovec_app_t *ri_data,
+                uint32 ri_data_len, wasi_riflags_t ri_flags,
+                uint32 *ro_data_len, wasi_roflags_t *ro_flags),
+               (exec_env, sock, ri_data, ri_data_len, ri_flags, ro_data_len,
+                ro_flags))
+
+DEFINE_WAITING(sock_recv_from,
+               (wasm_exec_env_t exec_env, wasi_fd_t sock, iovec_app_t *ri_data,
+                uint32 ri_data_len, wasi_riflags_t ri_flags,
+                __wasi_addr_t *src_addr, uint32 *ro_data_len),
+               (exec_env, sock, ri_data, ri_data_len, ri_flags, src_addr,
+                ro_data_len))
+
+DEFINE_INTERRUPTIBLE(sock_send,
+                     (wasm_exec_env_t exec_env, wasi_fd_t sock,
+                      const iovec_app_t *si_data, uint32 si_data_len,
+                      wasi_siflags_t si_flags, uint32 *so_data_len),
+                     (exec_env, sock, si_data, si_data_len, si_flags,
+                      so_data_len))
+
+DEFINE_INTERRUPTIBLE(sock_send_to,
+                     (wasm_exec_env_t exec_env, wasi_fd_t sock,
+                      const iovec_app_t *si_data, uint32 si_data_len,
+                      wasi_siflags_t si_flags, const __wasi_addr_t *dest_addr,
+                      uint32 *so_data_len),
+                     (exec_env, sock, si_data, si_data_len, si_flags, dest_addr,
+                      so_data_len))
+
+DEFINE_INTERRUPTIBLE(sched_yield, (wasm_exec_env_t exec_env), (exec_env))
+
 /* clang-format off */
 #define REG_NATIVE_FUNC(func_name, signature) \
     { #func_name, wasi_##func_name, signature, NULL }
+#define REG_INTERRUPTIBLE(func_name, signature) \
+    { #func_name, interruptible_##func_name, signature, NULL }
 /* clang-format on */
 
 static NativeSymbol native_symbols_libc_wasi[] = {
     REG_NATIVE_FUNC(args_get, "(**)i"),
     REG_NATIVE_FUNC(args_sizes_get, "(**)i"),
     REG_NATIVE_FUNC(clock_res_get, "(i*)i"),
-    REG_NATIVE_FUNC(clock_time_get, "(iI*)i"),
+    REG_INTERRUPTIBLE(clock_time_get, "(iI*)i"),
     REG_NATIVE_FUNC(environ_get, "(**)i"),
     REG_NATIVE_FUNC(environ_sizes_get, "(**)i"),
     REG_NATIVE_FUNC(fd_prestat_get, "(i*)i"),
     REG_NATIVE_FUNC(fd_prestat_dir_name, "(i*~)i"),
     REG_NATIVE_FUNC(fd_close, "(i)i"),
     REG_NATIVE_FUNC(fd_datasync, "(i)i"),
-    REG_NATIVE_FUNC(fd_pread, "(i*iI*)i"),
-    REG_NATIVE_FUNC(fd_pwrite, "(i*iI*)i"),
-    REG_NATIVE_FUNC(fd_read, "(i*i*)i"),
+    REG_INTERRUPTIBLE(fd_pread, "(i*iI*)i"),
+    REG_INTERRUPTIBLE(fd_pwrite, "(i*iI*)i"),
+    REG_INTERRUPTIBLE(fd_read, "(i*i*)i"),
     REG_NATIVE_FUNC(fd_renumber, "(ii)i"),
     REG_NATIVE_FUNC(fd_seek, "(iIi*)i"),
     REG_NATIVE_FUNC(fd_tell, "(i*)i"),
@@ -2468,7 +2579,7 @@ static NativeSymbol native_symbols_libc_wasi[] = {
     REG_NATIVE_FUNC(fd_fdstat_set_flags, "(ii)i"),
     REG_NATIVE_FUNC(fd_fdstat_set_rights, "(iII)i"),
     REG_NATIVE_FUNC(fd_sync, "(i)i"),
-    REG_NATIVE_FUNC(fd_write, "(i*i*)i"),
+    REG_INTERRUPTIBLE(fd_write, "(i*i*)i"),
     REG_NATIVE_FUNC(fd_advise, "(iIIi)i"),
     REG_NATIVE_FUNC(fd_allocate, "(iII)i"),
     REG_NATIVE_FUNC(path_create_directory, "(i*~)i"),
@@ -2485,17 +2596,17 @@ static NativeSymbol native_symbols_libc_wasi[] = {
     REG_NATIVE_FUNC(path_symlink, "(*~i*~)i"),
     REG_NATIVE_FUNC(path_unlink_file, "(i*~)i"),
     REG_NATIVE_FUNC(path_remove_directory, "(i*~)i"),
-    REG_NATIVE_FUNC(poll_oneoff, "(**i*)i"),
+    REG_INTERRUPTIBLE(poll_oneoff, "(**i*)i"),
     REG_NATIVE_FUNC(proc_exit, "(i)"),
     REG_NATIVE_FUNC(proc_raise, "(i)i"),
     REG_NATIVE_FUNC(random_get, "(*~)i"),
-    REG_NATIVE_FUNC(sock_accept, "(ii*)i"),
+    REG_INTERRUPTIBLE(sock_accept, "(ii*)i"),
     REG_NATIVE_FUNC(sock_addr_local, "(i*)i"),
     REG_NATIVE_FUNC(sock_addr_remote, "(i*)i"),
     REG_NATIVE_FUNC(sock_addr_resolve, "($$**i*)i"),
     REG_NATIVE_FUNC(sock_bind, "(i*)i"),
     REG_NATIVE_FUNC(sock_close, "(i)i"),
-    REG_NATIVE_FUNC(sock_connect, "(i*)i"),
+    REG_INTERRUPTIBLE(sock_connect, "(i*)i"),
     REG_NATIVE_FUNC(sock_get_broadcast, "(i*)i"),
     REG_NATIVE_FUNC(sock_get_keep_alive, "(i*)i"),
     REG_NATIVE_FUNC(sock_get_linger, "(i**)i"),
@@ -2516,10 +2627,10 @@ static NativeSymbol native_symbols_libc_wasi[] = {
     REG_NATIVE_FUNC(sock_get_ipv6_only, "(i*)i"),
     REG_NATIVE_FUNC(sock_listen, "(ii)i"),
     REG_NATIVE_FUNC(sock_open, "(iii*)i"),
-    REG_NATIVE_FUNC(sock_recv, "(i*ii**)i"),
-    REG_NATIVE_FUNC(sock_recv_from, "(i*ii**)i"),
-    REG_NATIVE_FUNC(sock_send, "(i*ii*)i"),
-    REG_NATIVE_FUNC(sock_send_to, "(i*ii**)i"),
+    REG_INTERRUPTIBLE(sock_recv, "(i*ii**)i"),
+    REG_INTERRUPTIBLE(sock_recv_from, "(i*ii**)i"),
+    REG_INTERRUPTIBLE(sock_send, "(i*ii*)i"),
+    REG_INTERRUPTIBLE(sock_send_to, "(i*ii**)i"),
     REG_NATIVE_FUNC(sock_set_broadcast, "(ii)i"),
     REG_NATIVE_FUNC(sock_set_keep_alive, "(ii)i"),
     REG_NATIVE_FUNC(sock_set_linger, "(iii)i"),
@@ -2541,7 +2652,7 @@ static NativeSymbol native_symbols_libc_wasi[] = {
     REG_NATIVE_FUNC(sock_set_ip_ttl, "(ii)i"),
     REG_NATIVE_FUNC(sock_set_ipv6_only, "(ii)i"),
     REG_NATIVE_FUNC(sock_shutdown, "(ii)i"),
-    REG_NATIVE_FUNC(sched_yield, "()i"),
+    REG_INTERRUPTIBLE(sched_yield, "()i"),
 };
 
 uint32
