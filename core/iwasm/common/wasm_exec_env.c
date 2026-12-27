@@ -210,8 +210,8 @@ wasm_exec_env_destroy(WASMExecEnv *exec_env)
         wasm_cluster_thread_exited(exec_env);
 #endif
         /* We have waited for other threads, this is the only alive thread, so
-         * we don't acquire cluster->lock because the cluster will be destroyed
-         * inside this function */
+         * the cluster will be destroyed inside this function. It acquires
+         * cluster->lock itself. */
         wasm_cluster_del_exec_env(cluster, exec_env);
     }
 #endif /* end of WASM_ENABLE_THREAD_MGR */
