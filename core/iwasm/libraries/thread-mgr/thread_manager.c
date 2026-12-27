@@ -395,6 +395,8 @@ wasm_cluster_add_exec_env(WASMCluster *cluster, WASMExecEnv *exec_env)
     return ret;
 }
 
+/* The caller must lock cluster->lock, but only if can_destroy_cluster is
+   false: the lock is destroyed together with the cluster */
 static bool
 wasm_cluster_del_exec_env_internal(WASMCluster *cluster, WASMExecEnv *exec_env,
                                    bool can_destroy_cluster)
@@ -417,10 +419,19 @@ wasm_cluster_del_exec_env_internal(WASMCluster *cluster, WASMExecEnv *exec_env,
         os_mutex_unlock(&cluster->debug_inst->wait_lock);
     }
 #endif
+
+    /* Also when this is the last thread of the cluster: until the cluster is
+       destroyed, the threads of the other clusters can find it in the cluster
+       list and read this list, see wasm_clusters_search_exec_env() */
+    if (can_destroy_cluster)
+        os_mutex_lock(&cluster->lock);
+
     if (bh_list_remove(&cluster->exec_env_list, exec_env) != 0)
         ret = false;
 
     if (can_destroy_cluster) {
+        os_mutex_unlock(&cluster->lock);
+
         if (cluster->exec_env_list.len == 0) {
             /* exec_env_list empty, destroy the cluster */
             wasm_cluster_destroy(cluster);
@@ -433,7 +444,8 @@ wasm_cluster_del_exec_env_internal(WASMCluster *cluster, WASMExecEnv *exec_env,
     return ret;
 }
 
-/* The caller should lock cluster->lock for thread safety */
+/* The caller must not lock cluster->lock, because this can destroy the cluster
+   if exec_env was the last one */
 bool
 wasm_cluster_del_exec_env(WASMCluster *cluster, WASMExecEnv *exec_env)
 {
