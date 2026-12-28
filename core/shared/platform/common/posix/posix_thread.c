@@ -604,6 +604,9 @@ mask_signals(int how)
 static struct sigaction prev_sig_act_SIGSEGV;
 static struct sigaction prev_sig_act_SIGBUS;
 
+/* The signal actions belong to the process, and each thread initializes them */
+static pthread_mutex_t sig_act_lock = PTHREAD_MUTEX_INITIALIZER;
+
 /*
  * ASAN is not designed to work with custom stack unwind or other low-level
  * things. Ignore a function that does some low-level magic. (e.g. walking
@@ -661,10 +664,39 @@ signal_callback(int sig_num, siginfo_t *sig_info, void *sig_ucontext)
     }
 }
 
+/* Install signal_callback, and save the previous action. If another thread has
+   already installed it, keep the saved one: otherwise signal_callback would be
+   its own previous action, and call itself until the stack overflows. */
+static int
+install_signal_callback(int sig_num, struct sigaction *prev_sig_act)
+{
+    struct sigaction sig_act, current;
+
+    if (sigaction(sig_num, NULL, &current) != 0)
+        return -1;
+
+    if ((current.sa_flags & SA_SIGINFO)
+        && current.sa_sigaction == signal_callback)
+        return 0;
+
+    /* Save it first, because a signal can arrive as soon as it is installed */
+    *prev_sig_act = current;
+
+    memset(&sig_act, 0, sizeof(struct sigaction));
+    sig_act.sa_sigaction = signal_callback;
+    sig_act.sa_flags = SA_SIGINFO | SA_NODEFER;
+#if WASM_DISABLE_STACK_HW_BOUND_CHECK == 0
+    sig_act.sa_flags |= SA_ONSTACK;
+#endif
+    sigemptyset(&sig_act.sa_mask);
+
+    return sigaction(sig_num, &sig_act, NULL);
+}
+
 int
 os_thread_signal_init(os_signal_handler handler)
 {
-    struct sigaction sig_act;
+    int ret;
 #if WASM_DISABLE_STACK_HW_BOUND_CHECK == 0
     stack_t sigalt_stack_info;
     uint32 map_size = SIG_ALT_STACK_SIZE;
@@ -700,23 +732,13 @@ os_thread_signal_init(os_signal_handler handler)
     }
 #endif
 
-    memset(&prev_sig_act_SIGSEGV, 0, sizeof(struct sigaction));
-    memset(&prev_sig_act_SIGBUS, 0, sizeof(struct sigaction));
+    pthread_mutex_lock(&sig_act_lock);
+    ret = install_signal_callback(SIGSEGV, &prev_sig_act_SIGSEGV);
+    if (ret == 0)
+        ret = install_signal_callback(SIGBUS, &prev_sig_act_SIGBUS);
+    pthread_mutex_unlock(&sig_act_lock);
 
-    /* Install signal handler */
-    /* TODO: every thread's init re-installs signal_callback and saves the
-     * current action as "previous". A second init then stores signal_callback
-     * itself, so an unhandled SIGSEGV/SIGBUS forwards to itself and recurses.
-     * Install once per process, or skip saving when the current handler is
-     * already signal_callback. */
-    sig_act.sa_sigaction = signal_callback;
-    sig_act.sa_flags = SA_SIGINFO | SA_NODEFER;
-#if WASM_DISABLE_STACK_HW_BOUND_CHECK == 0
-    sig_act.sa_flags |= SA_ONSTACK;
-#endif
-    sigemptyset(&sig_act.sa_mask);
-    if (sigaction(SIGSEGV, &sig_act, &prev_sig_act_SIGSEGV) != 0
-        || sigaction(SIGBUS, &sig_act, &prev_sig_act_SIGBUS) != 0) {
+    if (ret != 0) {
         os_printf("Failed to register signal handler\n");
         goto fail3;
     }

@@ -25,10 +25,9 @@
  * - Each test initializes the signal environment in the main thread with the
  *   handler it wants, runs the body there, then destroys it. Tests that need
  *   a fresh thread (inheritance, stack overflow) spawn one from the body.
- * - os_thread_signal_init() saves the currently installed SIGSEGV action as
- *   the "previous" handler. A second init in another thread therefore saves
- *   signal_callback itself, and an unhandled fault would recurse. Tests never
- *   rely on that path; see the report for the source-level issue.
+ * - The first os_thread_signal_init() saves the installed actions of SIGSEGV
+ *   and SIGBUS as the "previous" ones. The init of another thread keeps them,
+ *   because signal_callback is already installed.
  * - Helper threads never call cmocka asserts (they longjmp on failure). They
  *   record results in globals and the main thread asserts after join.
  */
@@ -428,6 +427,100 @@ test_signal_unhandled_aborts(void **state)
     assert_int_equal(waitpid(pid, &status, 0), pid);
     assert_true(WIFSIGNALED(status));
     assert_int_equal(WTERMSIG(status), SIGABRT);
+}
+
+static void *
+child_null_write(void *arg)
+{
+    volatile int *p = NULL;
+
+    (void)arg;
+    *p = 1;
+    return NULL;
+}
+
+static void *
+child_raise_sigbus(void *arg)
+{
+    (void)arg;
+    raise(SIGBUS);
+    return NULL;
+}
+
+#define PREV_EXIT_CODE 42
+
+static void
+prev_exit(int sig)
+{
+    (void)sig;
+    _exit(PREV_EXIT_CODE);
+}
+
+/*
+ * Runs `fn` in the second thread of a forked process that has a signal
+ * environment, and returns how the process ended. If the handler calls itself,
+ * the process may hang, so SIGALRM ends it.
+ */
+static int
+fault_in_second_thread(void *(*fn)(void *), void (*prev)(int))
+{
+    struct sigaction act;
+    korp_tid tid;
+    pid_t pid;
+    int status = 0;
+
+    fflush(stdout);
+    fflush(stderr);
+
+    pid = fork();
+    assert_true(pid >= 0);
+    if (pid == 0) {
+        alarm(10);
+
+        memset(&act, 0, sizeof(act));
+        act.sa_handler = prev;
+        sigemptyset(&act.sa_mask);
+        sigaction(SIGSEGV, &act, NULL);
+        sigaction(SIGBUS, &act, NULL);
+
+        if (os_thread_signal_init(NULL) == 0
+            && os_thread_create(&tid, fn, NULL, 256 * 1024) == BHT_OK)
+            os_thread_join(tid, NULL);
+        _exit(0); /* not reached */
+    }
+
+    assert_int_equal(waitpid(pid, &status, 0), pid);
+    return status;
+}
+
+static void
+test_signal_unhandled_in_second_thread_aborts(void **state)
+{
+    int status;
+
+    (void)state;
+    status = fault_in_second_thread(child_null_write, SIG_DFL);
+    assert_true(WIFSIGNALED(status));
+    assert_int_equal(WTERMSIG(status), SIGABRT);
+
+    status = fault_in_second_thread(child_raise_sigbus, SIG_DFL);
+    assert_true(WIFSIGNALED(status));
+    assert_int_equal(WTERMSIG(status), SIGABRT);
+}
+
+static void
+test_signal_forward_in_second_thread(void **state)
+{
+    int status;
+
+    (void)state;
+    status = fault_in_second_thread(child_null_write, prev_exit);
+    assert_true(WIFEXITED(status));
+    assert_int_equal(WEXITSTATUS(status), PREV_EXIT_CODE);
+
+    status = fault_in_second_thread(child_raise_sigbus, prev_exit);
+    assert_true(WIFEXITED(status));
+    assert_int_equal(WEXITSTATUS(status), PREV_EXIT_CODE);
 }
 
 static void
