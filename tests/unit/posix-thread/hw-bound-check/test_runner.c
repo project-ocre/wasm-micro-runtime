@@ -52,6 +52,8 @@ main(void)
         cmocka_unit_test(test_stack_guard_overflow),
 #endif
         cmocka_unit_test(test_signal_unhandled_aborts),
+        cmocka_unit_test(test_signal_unhandled_in_second_thread_aborts),
+        cmocka_unit_test(test_signal_forward_in_second_thread),
         cmocka_unit_test(test_sigreturn_smoke),
     };
 
