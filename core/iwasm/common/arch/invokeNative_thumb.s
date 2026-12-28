@@ -66,7 +66,6 @@ _invokeNative:
         mov     r7, #7
         add     r6, r6, r7      /* r6 = (r6 + 7) & ~7 */
         bic     r6, r6, r7
-        add     r6, r6, #4      /* +4 because odd(5) registers are in stack */
         mov     r7, sp
         sub     r7, r7, r6      /* reserved stack space for left arguments */
         mov     sp, r7
