@@ -557,6 +557,14 @@ aot_instantiate(AOTModule *module, AOTModuleInstance *parent,
                 uint32 error_buf_size);
 
 /**
+ * Run the start functions of an instance that was created with
+ * defer_start_functions. An exception of the instance is the reason if this
+ * fails.
+ */
+bool
+aot_execute_start_functions(AOTModuleInstance *module_inst);
+
+/**
  * Deinstantiate a AOT module instance, destroy the resources.
  *
  * @param module_inst the AOT module instance to destroy

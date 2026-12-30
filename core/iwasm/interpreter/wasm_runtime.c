@@ -2426,6 +2426,12 @@ wasm_set_running_mode(WASMModuleInstance *module_inst, RunningMode running_mode)
     return set_running_mode(module_inst, running_mode, false);
 }
 
+bool
+wasm_execute_start_functions(WASMModuleInstance *module_inst)
+{
+    return execute_post_instantiate_functions(module_inst, false, NULL);
+}
+
 /**
  * Instantiate module
  */
@@ -3348,8 +3354,9 @@ wasm_instantiate(WASMModule *module, WASMModuleInstance *parent,
                 &module_inst->e->functions[module->start_function];
     }
 
-    if (!execute_post_instantiate_functions(module_inst, is_sub_inst,
-                                            exec_env_main)) {
+    if (!(args->defer_start_functions && !is_sub_inst)
+        && !execute_post_instantiate_functions(module_inst, is_sub_inst,
+                                               exec_env_main)) {
         set_error_buf(error_buf, error_buf_size, module_inst->cur_exception);
         goto fail;
     }

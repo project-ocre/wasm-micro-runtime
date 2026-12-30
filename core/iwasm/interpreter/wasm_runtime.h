@@ -560,6 +560,14 @@ wasm_instantiate(WASMModule *module, WASMModuleInstance *parent,
                  const struct InstantiationArgs2 *args, char *error_buf,
                  uint32 error_buf_size);
 
+/**
+ * Run the start functions of an instance that was created with
+ * defer_start_functions. An exception of the instance is the reason if this
+ * fails.
+ */
+bool
+wasm_execute_start_functions(WASMModuleInstance *module_inst);
+
 void
 wasm_dump_perf_profiling(const WASMModuleInstance *module_inst);
 

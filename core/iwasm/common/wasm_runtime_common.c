@@ -1765,6 +1765,13 @@ wasm_runtime_instantiation_args_set_custom_data(struct InstantiationArgs2 *p,
     p->custom_data = custom_data;
 }
 
+void
+wasm_runtime_instantiation_args_set_defer_start_functions(
+    struct InstantiationArgs2 *p, bool defer)
+{
+    p->defer_start_functions = defer;
+}
+
 #if WASM_ENABLE_LIBC_WASI != 0
 void
 wasm_runtime_instantiation_args_set_wasi_arg(struct InstantiationArgs2 *p,
@@ -1868,6 +1875,23 @@ wasm_runtime_deinstantiate_internal(WASMModuleInstanceCommon *module_inst,
         return;
     }
 #endif
+}
+
+bool
+wasm_runtime_execute_start_functions(WASMModuleInstanceCommon *module_inst)
+{
+#if WASM_ENABLE_INTERP != 0
+    if (module_inst->module_type == Wasm_Module_Bytecode) {
+        return wasm_execute_start_functions((WASMModuleInstance *)module_inst);
+    }
+#endif
+#if WASM_ENABLE_AOT != 0
+    if (module_inst->module_type == Wasm_Module_AoT) {
+        return aot_execute_start_functions((AOTModuleInstance *)module_inst);
+    }
+#endif
+
+    return false;
 }
 
 bool

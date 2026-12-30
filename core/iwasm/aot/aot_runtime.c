@@ -1896,6 +1896,12 @@ check_linked_symbol(AOTModule *module, char *error_buf, uint32 error_buf_size)
     return true;
 }
 
+bool
+aot_execute_start_functions(AOTModuleInstance *module_inst)
+{
+    return execute_post_instantiate_functions(module_inst, false, NULL);
+}
+
 AOTModuleInstance *
 aot_instantiate(AOTModule *module, AOTModuleInstance *parent,
                 WASMExecEnv *exec_env_main,
@@ -2307,8 +2313,9 @@ aot_instantiate(AOTModule *module, AOTModuleInstance *parent,
     }
 #endif
 
-    if (!execute_post_instantiate_functions(module_inst, is_sub_inst,
-                                            exec_env_main)) {
+    if (!(args->defer_start_functions && !is_sub_inst)
+        && !execute_post_instantiate_functions(module_inst, is_sub_inst,
+                                               exec_env_main)) {
         set_error_buf(error_buf, error_buf_size, module_inst->cur_exception);
         goto fail;
     }

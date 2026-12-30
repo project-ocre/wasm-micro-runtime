@@ -791,6 +791,20 @@ WASM_RUNTIME_API_EXTERN void
 wasm_runtime_instantiation_args_set_custom_data(struct InstantiationArgs2 *p,
                                                 void *custom_data);
 
+/**
+ * Do not run the start functions of the module (the start section, and exports
+ * such as _initialize) while the instance is created. Then the embedder has to
+ * call wasm_runtime_execute_start_functions() before any other function of the
+ * instance.
+ *
+ * Without this, nothing can end a start function that does not return, because
+ * nobody knows the instance yet. With it, the embedder can use
+ * wasm_runtime_terminate() from another thread.
+ */
+WASM_RUNTIME_API_EXTERN void
+wasm_runtime_instantiation_args_set_defer_start_functions(
+    struct InstantiationArgs2 *p, bool defer);
+
 WASM_RUNTIME_API_EXTERN void
 wasm_runtime_instantiation_args_set_wasi_arg(struct InstantiationArgs2 *p,
                                              char *argv[], int argc);
@@ -833,6 +847,17 @@ WASM_RUNTIME_API_EXTERN wasm_module_inst_t
 wasm_runtime_instantiate_ex2(const wasm_module_t module,
                              const struct InstantiationArgs2 *args,
                              char *error_buf, uint32_t error_buf_size);
+
+/**
+ * Run the start functions of an instance that was created with
+ * wasm_runtime_instantiation_args_set_defer_start_functions(). To be called
+ * once. It does nothing if the module has none.
+ *
+ * @return true if success, false if there was an exception, which
+ *         wasm_runtime_get_exception() returns
+ */
+WASM_RUNTIME_API_EXTERN bool
+wasm_runtime_execute_start_functions(wasm_module_inst_t module_inst);
 
 /**
  * Set the running mode of a WASM module instance, override the
