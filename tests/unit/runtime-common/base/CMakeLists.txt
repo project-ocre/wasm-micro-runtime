@@ -58,6 +58,16 @@ wamr_unit_test_compile_wat_to_wasm(
   OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/api.wasm
 )
 
+# start_functions.wasm and start_trap.wasm are for the start functions that the
+# embedder runs itself.
+foreach(name start_functions start_trap)
+  wamr_unit_test_compile_wat_to_wasm(
+    TARGET runtime_common_test
+    SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/wasm-apps/${name}.wat
+    OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${name}.wasm
+  )
+endforeach()
+
 if(WAMR_BUILD_AOT)
   wamr_unit_test_compile_wasm_to_aot(
     TARGET runtime_common_test
@@ -84,6 +94,14 @@ if(WAMR_BUILD_AOT)
     INPUT ${CMAKE_CURRENT_BINARY_DIR}/api.wasm
     OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/api.aot
   )
+
+  foreach(name start_functions start_trap)
+    wamr_unit_test_compile_wasm_to_aot(
+      TARGET runtime_common_test
+      INPUT ${CMAKE_CURRENT_BINARY_DIR}/${name}.wasm
+      OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${name}.aot
+    )
+  endforeach()
 endif()
 
 gtest_discover_tests(runtime_common_test)

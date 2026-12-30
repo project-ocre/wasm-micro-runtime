@@ -17,6 +17,7 @@
 #include "wasm_export.h"
 #include "wasm_runtime_common.h"
 
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -25,12 +26,12 @@ namespace {
 /* The fixture formats of this run mode: the wasm file always, the aot file
  * when the runtime is built with AOT. */
 std::vector<std::string>
-fixture_files()
+fixture_files(const std::string &name = "api")
 {
     std::string dir = get_test_binary_dir();
-    std::vector<std::string> files = { dir + "/api.wasm" };
+    std::vector<std::string> files = { dir + "/" + name + ".wasm" };
 #if WASM_ENABLE_AOT != 0
-    files.push_back(dir + "/api.aot");
+    files.push_back(dir + "/" + name + ".aot");
 #endif
     return files;
 }
@@ -220,6 +221,78 @@ TEST_F(wasm_runtime_common_type_api_suite, instantiation_args_setters)
     }
 
     wasm_runtime_instantiation_args_destroy(args);
+}
+
+/* An embedder can run the start functions itself, and not while the instance is
+ * created */
+TEST_F(wasm_runtime_common_type_api_suite, deferred_start_functions)
+{
+    for (const std::string &path : fixture_files("start_functions")) {
+        for (bool defer : { false, true }) {
+            SCOPED_TRACE(path + (defer ? " deferred" : ""));
+            LoadedModule loaded(path);
+            ASSERT_NE(nullptr, loaded.get()) << loaded.error();
+
+            struct InstantiationArgs2 *args = nullptr;
+            ASSERT_TRUE(wasm_runtime_instantiation_args_create(&args));
+            wasm_runtime_instantiation_args_set_default_stack_size(args,
+                                                                   16 * 1024);
+            if (defer) {
+                wasm_runtime_instantiation_args_set_defer_start_functions(args,
+                                                                          true);
+            }
+
+            char error[128] = { 0 };
+            wasm_module_inst_t inst = wasm_runtime_instantiate_ex2(
+                loaded.get(), args, error, sizeof(error));
+            wasm_runtime_instantiation_args_destroy(args);
+            ASSERT_NE(nullptr, inst) << error;
+
+            wasm_global_inst_t count = {};
+            ASSERT_TRUE(
+                wasm_runtime_get_export_global_inst(inst, "count", &count));
+
+            if (defer) {
+                EXPECT_EQ(0, *(int32_t *)count.global_data);
+                EXPECT_TRUE(wasm_runtime_execute_start_functions(inst));
+            }
+
+            EXPECT_EQ(11, *(int32_t *)count.global_data);
+            EXPECT_EQ(nullptr, wasm_runtime_get_exception(inst));
+            wasm_runtime_deinstantiate(inst);
+        }
+    }
+}
+
+TEST_F(wasm_runtime_common_type_api_suite, deferred_start_function_fails)
+{
+    for (const std::string &path : fixture_files("start_trap")) {
+        SCOPED_TRACE(path);
+        LoadedModule loaded(path);
+        ASSERT_NE(nullptr, loaded.get()) << loaded.error();
+
+        struct InstantiationArgs2 *args = nullptr;
+        ASSERT_TRUE(wasm_runtime_instantiation_args_create(&args));
+        wasm_runtime_instantiation_args_set_default_stack_size(args, 16 * 1024);
+
+        /* Without the option, there is no instance */
+        char error[128] = { 0 };
+        EXPECT_EQ(nullptr, wasm_runtime_instantiate_ex2(loaded.get(), args,
+                                                        error, sizeof(error)));
+        EXPECT_NE(nullptr, strstr(error, "unreachable")) << error;
+
+        wasm_runtime_instantiation_args_set_defer_start_functions(args, true);
+        wasm_module_inst_t inst = wasm_runtime_instantiate_ex2(
+            loaded.get(), args, error, sizeof(error));
+        wasm_runtime_instantiation_args_destroy(args);
+        ASSERT_NE(nullptr, inst) << error;
+
+        EXPECT_FALSE(wasm_runtime_execute_start_functions(inst));
+        ASSERT_NE(nullptr, wasm_runtime_get_exception(inst));
+        EXPECT_STREQ("Exception: unreachable",
+                     wasm_runtime_get_exception(inst));
+        wasm_runtime_deinstantiate(inst);
+    }
 }
 
 TEST_F(wasm_runtime_common_type_api_suite, import_descriptors)

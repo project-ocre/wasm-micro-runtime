@@ -6,6 +6,8 @@
 
 #include "gtest/gtest.h"
 
+#include <semaphore.h>
+
 #include "bh_platform.h"
 #include "thread_manager.h"
 #include "wasm_export.h"
@@ -88,4 +90,71 @@ TEST_F(ThreadClusterTest, RemovesTheLastThreadWithTheLock)
     EXPECT_EQ(removed, 1);
     EXPECT_EQ(removed_without_lock, 0);
     EXPECT_EQ(wasm_clusters_search_exec_env(instance), nullptr);
+}
+
+static sem_t endless_started;
+
+static void
+started_native(wasm_exec_env_t exec_env)
+{
+    sem_post(&endless_started);
+}
+
+static void *
+terminate_endless(void *arg)
+{
+    sem_wait(&endless_started);
+    wasm_runtime_terminate((wasm_module_inst_t)arg);
+    return NULL;
+}
+
+/* A start function that does not return can only be ended if somebody knows the
+   instance while it runs */
+TEST_F(ThreadClusterTest, TerminatesAnEndlessStartFunction)
+{
+    /* (module (import "env" "started" (func)) (start 1)
+         (func (call 0) (loop (br 0)))) */
+    uint8 endless[] = { 0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01,
+                        0x04, 0x01, 0x60, 0x00, 0x00, 0x02, 0x0f, 0x01, 0x03,
+                        'e',  'n',  'v',  0x07, 's',  't',  'a',  'r',  't',
+                        'e',  'd',  0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x08,
+                        0x01, 0x01, 0x0a, 0x0b, 0x01, 0x09, 0x00, 0x10, 0x00,
+                        0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b };
+    NativeSymbol symbols[] = { { "started", (void *)started_native, "()",
+                                 NULL } };
+    struct InstantiationArgs2 *args = NULL;
+    pthread_t thread;
+
+    ASSERT_TRUE(wasm_runtime_register_natives("env", symbols, 1));
+    ASSERT_EQ(sem_init(&endless_started, 0, 0), 0);
+
+    wasm_module_t endless_module =
+        wasm_runtime_load(endless, sizeof(endless), error, sizeof(error));
+    ASSERT_NE(endless_module, nullptr) << error;
+
+    ASSERT_TRUE(wasm_runtime_instantiation_args_create(&args));
+    wasm_runtime_instantiation_args_set_default_stack_size(args, 8192);
+    wasm_runtime_instantiation_args_set_defer_start_functions(args, true);
+
+    wasm_module_inst_t endless_instance = wasm_runtime_instantiate_ex2(
+        endless_module, args, error, sizeof(error));
+    wasm_runtime_instantiation_args_destroy(args);
+    ASSERT_NE(endless_instance, nullptr) << error;
+
+    /* The thread uses the exec_env of the instance */
+    ASSERT_NE(wasm_runtime_get_exec_env_singleton(endless_instance), nullptr);
+    ASSERT_EQ(
+        pthread_create(&thread, NULL, terminate_endless, endless_instance), 0);
+
+    EXPECT_FALSE(wasm_runtime_execute_start_functions(endless_instance));
+    pthread_join(thread, NULL);
+
+    ASSERT_NE(wasm_runtime_get_exception(endless_instance), nullptr);
+    EXPECT_STREQ("Exception: terminated by user",
+                 wasm_runtime_get_exception(endless_instance));
+
+    wasm_runtime_deinstantiate(endless_instance);
+    wasm_runtime_unload(endless_module);
+    wasm_runtime_unregister_natives("env", symbols);
+    sem_destroy(&endless_started);
 }
