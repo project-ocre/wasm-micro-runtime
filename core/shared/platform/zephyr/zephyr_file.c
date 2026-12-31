@@ -642,6 +642,7 @@ os_openat(os_file_handle handle, const char *path, __wasi_oflags_t oflags,
 
     // Treat directories as a special case
     bool is_dir = oflags & __WASI_O_DIRECTORY;
+    const bool creates = !is_dir && (oflags & __WASI_O_CREAT);
 
     /* "name/" cannot be created as a regular file */
     if (trailing_slash && !is_dir && (oflags & __WASI_O_CREAT)
@@ -672,12 +673,22 @@ os_openat(os_file_handle handle, const char *path, __wasi_oflags_t oflags,
 
         fs_file_t_init(&ptr->file);
 
-        if ((oflags & __WASI_O_CREAT) && (oflags & __WASI_O_EXCL)
+        /* Held across fs_open() so that nobody else can create or rename a file
+           to this name after the check for __WASI_O_EXCL */
+        if (creates) {
+            k_mutex_lock(&desc_array_mutex, K_FOREVER);
+        }
+
+        if (creates && (oflags & __WASI_O_EXCL)
             && fs_stat(abs_path, &existing) == 0) {
             rc = -EEXIST;
         }
         else {
             rc = fs_open(&ptr->file, abs_path, zmode);
+        }
+
+        if (creates) {
+            k_mutex_unlock(&desc_array_mutex);
         }
 
         if (rc < 0) {

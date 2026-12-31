@@ -11,6 +11,6 @@ target_sources(app PRIVATE src/test_file.c src/test_socket.c)
 target_link_libraries(app PRIVATE LITTLEFS)
 
 # The tests run another thread between two of these calls
-zephyr_ld_options(-Wl,--wrap=fs_seek)
+zephyr_ld_options(-Wl,--wrap=fs_seek -Wl,--wrap=fs_stat)
 # and look at the options of a socket
 zephyr_ld_options(-Wl,--wrap=z_impl_zsock_setsockopt)

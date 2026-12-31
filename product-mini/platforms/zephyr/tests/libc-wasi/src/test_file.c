@@ -68,6 +68,18 @@ __wrap_fs_seek(struct fs_file_t *file, off_t offset, int whence)
     return rc;
 }
 
+int
+__real_fs_stat(const char *path, struct fs_dirent *entry);
+
+int
+__wrap_fs_stat(const char *path, struct fs_dirent *entry)
+{
+    int rc = __real_fs_stat(path, entry);
+
+    run_other_thread();
+    return rc;
+}
+
 static void *
 setup(void)
 {
@@ -308,4 +320,38 @@ ZTEST(wasi_file, test_list_does_not_lose_descriptors)
         list_root(&table);
         fd_table_destroy(&table);
     }
+}
+
+static int created;
+
+static void
+create_exclusively(void)
+{
+    os_file_handle file;
+    __wasi_errno_t err =
+        os_openat(root, "exclusive", __WASI_O_CREAT | __WASI_O_EXCL, 0, 0,
+                  WASI_LIBC_ACCESS_MODE_READ_WRITE, &file);
+
+    if (err == __WASI_ESUCCESS) {
+        created++;
+        os_close(file, false);
+    }
+    else {
+        zassert_equal(err, __WASI_EEXIST);
+    }
+}
+
+ZTEST(wasi_file, test_only_one_thread_creates_a_file)
+{
+    remove_files();
+    created = 0;
+
+    /* The second one starts when the first one knows that there is no file */
+    other_function = create_exclusively;
+    other_is_expected = true;
+    create_exclusively();
+    zassert_false(other_is_expected);
+    zassert_ok(k_thread_join(&other_thread, K_SECONDS(1)));
+
+    zassert_equal(created, 1);
 }
