@@ -256,10 +256,10 @@ set_exec_mem_alloc_func(exec_mem_alloc_func_t alloc_func,
 
 /* The below types are used in platform_api_extension.h,
    we just define them to make the compiler happy */
-typedef int os_dir_stream;
+typedef struct zephyr_handle *os_dir_stream;
 typedef int os_raw_file_handle;
 
-#define OS_DIR_STREAM_INVALID 0
+#define OS_DIR_STREAM_INVALID NULL
 
 // handle for file system descriptor
 typedef struct zephyr_fs_desc {

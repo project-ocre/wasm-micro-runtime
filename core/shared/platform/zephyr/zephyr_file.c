@@ -1503,16 +1503,23 @@ os_fdopendir(os_file_handle handle, os_dir_stream *dir_stream)
         return __WASI_ENOTDIR;
     }
 
+    /* os_open_preopendir() has already opened the directory. littlefs does not
+     * return the files that were created since then, so open it again. */
+    int rc = fs_closedir(&ptr->dir);
+    if (rc < 0) {
+        return convert_errno(-rc);
+    }
+
     /* ptr->path may be replaced by a concurrent os_renameat() */
     k_mutex_lock(&desc_array_mutex, K_FOREVER);
-    int rc = fs_opendir(&ptr->dir, ptr->path);
+    rc = fs_opendir(&ptr->dir, ptr->path);
     k_mutex_unlock(&desc_array_mutex);
     if (rc < 0) {
         return convert_errno(-rc);
     }
 
-    /* we store the fd in the `os_dir_stream` to use other function */
-    *dir_stream = handle->fd;
+    /* The stream belongs to the handle, and os_closedir() closes both */
+    *dir_stream = handle;
 
     return __WASI_ESUCCESS;
 }
@@ -1522,7 +1529,7 @@ __wasi_errno_t
 os_rewinddir(os_dir_stream dir_stream)
 {
     struct zephyr_fs_desc *ptr = NULL;
-    GET_FILE_SYSTEM_DESCRIPTOR(dir_stream, ptr);
+    GET_FILE_SYSTEM_DESCRIPTOR(dir_stream->fd, ptr);
 
     if (!ptr->is_dir)
         return __WASI_ENOTDIR;
@@ -1547,7 +1554,7 @@ __wasi_errno_t
 os_seekdir(os_dir_stream dir_stream, __wasi_dircookie_t position)
 {
     struct zephyr_fs_desc *ptr = NULL;
-    GET_FILE_SYSTEM_DESCRIPTOR(dir_stream, ptr);
+    GET_FILE_SYSTEM_DESCRIPTOR(dir_stream->fd, ptr);
 
     if (!ptr->is_dir)
         return __WASI_ENOTDIR;
@@ -1582,7 +1589,7 @@ os_readdir(os_dir_stream dir_stream, __wasi_dirent_t *entry,
 {
     struct fs_dirent fs_entry;
     struct zephyr_fs_desc *ptr = NULL;
-    GET_FILE_SYSTEM_DESCRIPTOR(dir_stream, ptr);
+    GET_FILE_SYSTEM_DESCRIPTOR(dir_stream->fd, ptr);
     if (!ptr->is_dir) {
         return __WASI_ENOTDIR;
     }
@@ -1623,20 +1630,7 @@ os_readdir(os_dir_stream dir_stream, __wasi_dirent_t *entry,
 __wasi_errno_t
 os_closedir(os_dir_stream dir_stream)
 {
-    struct zephyr_fs_desc *ptr = NULL;
-
-    GET_FILE_SYSTEM_DESCRIPTOR(dir_stream, ptr);
-    if (!ptr->is_dir) {
-        return __WASI_ENOTDIR;
-    }
-
-    int rc = fs_closedir(&ptr->dir);
-    zephyr_fs_free_obj(ptr); // free in any case.
-    if (rc < 0) {
-        return convert_errno(-rc);
-    }
-
-    return __WASI_ESUCCESS;
+    return os_close(dir_stream, false);
 }
 
 os_dir_stream
@@ -1648,8 +1642,7 @@ os_get_invalid_dir_stream()
 bool
 os_is_dir_stream_valid(os_dir_stream *dir_stream)
 {
-    // DSK: this probably needs a check...
-    return false;
+    return *dir_stream != OS_DIR_STREAM_INVALID;
 }
 
 bool

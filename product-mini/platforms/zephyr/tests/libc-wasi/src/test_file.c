@@ -15,6 +15,8 @@
 
 #include "wasm_export.h"
 #include "platform_api_extension.h"
+#include "wasmtime_ssp.h"
+#include "posix.h"
 
 #define ROOT "/lfs"
 
@@ -91,6 +93,25 @@ after(void *fixture)
     if (root)
         os_close(root, false);
     root = NULL;
+}
+
+static void
+remove_files(void)
+{
+    struct fs_dir_t dir;
+    struct fs_dirent entry;
+    char path[sizeof(ROOT) + MAX_FILE_NAME + 1];
+
+    fs_dir_t_init(&dir);
+    zassert_ok(fs_opendir(&dir, ROOT));
+    while (fs_readdir(&dir, &entry) == 0 && entry.name[0]) {
+        snprintf(path, sizeof(path), ROOT "/%s", entry.name);
+        zassert_ok(fs_unlink(path));
+        fs_closedir(&dir);
+        fs_dir_t_init(&dir);
+        zassert_ok(fs_opendir(&dir, ROOT));
+    }
+    fs_closedir(&dir);
 }
 
 static os_file_handle
@@ -200,4 +221,91 @@ ZTEST(wasi_file, test_pread_in_two_threads)
     zassert_str_equal(buffer, "12");
     zassert_str_equal(other_buffer, "67");
     zassert_equal(os_close(shared_file, false), __WASI_ESUCCESS);
+}
+
+#define ROOT_FD 3
+
+/* Lists the root directory as the C library of a module does it: with a buffer
+   for a few names, and the cookie of the last complete entry for the next
+   call. Returns the number of files, after it has checked their names. */
+static int
+list_root(struct fd_table *table)
+{
+    __wasi_dircookie_t cookie = __WASI_DIRCOOKIE_START;
+    int count = 0;
+
+    while (true) {
+        __wasi_dirent_t entry;
+        char buffer[100];
+        size_t used = 0, offset = 0;
+
+        zassert_equal(wasmtime_ssp_fd_readdir(NULL, table, ROOT_FD, buffer,
+                                              sizeof(buffer), cookie, &used),
+                      __WASI_ESUCCESS);
+
+        while (offset + sizeof(entry) <= used) {
+            char expected[16];
+
+            memcpy(&entry, buffer + offset, sizeof(entry));
+            offset += sizeof(entry);
+            if (offset + entry.d_namlen > used) {
+                break;
+            }
+            snprintf(expected, sizeof(expected), "file%02d", count++);
+            zassert_equal(entry.d_namlen, strlen(expected));
+            zassert_mem_equal(buffer + offset, expected, entry.d_namlen);
+            offset += entry.d_namlen;
+            cookie = entry.d_next;
+        }
+
+        if (used < sizeof(buffer)) {
+            return count;
+        }
+    }
+}
+
+ZTEST(wasi_file, test_list_a_directory_several_times)
+{
+    struct fd_table table;
+    char name[16];
+
+    remove_files();
+    zassert_true(fd_table_init(&table));
+    zassert_true(fd_table_insert_existing(&table, ROOT_FD, root, false));
+    root = NULL;
+
+    zassert_equal(list_root(&table), 0);
+
+    zassert_equal(os_open_preopendir(ROOT, &root), __WASI_ESUCCESS);
+    for (int i = 0; i < 10; i++) {
+        snprintf(name, sizeof(name), "file%02d", i);
+        zassert_equal(os_close(open_file(name, __WASI_O_CREAT, 0), false),
+                      __WASI_ESUCCESS);
+    }
+
+    zassert_equal(list_root(&table), 10);
+    zassert_equal(list_root(&table), 10);
+    fd_table_destroy(&table);
+
+    /* With one that was opened before the files were created */
+    zassert_true(fd_table_init(&table));
+    zassert_true(fd_table_insert_existing(&table, ROOT_FD, root, false));
+    root = NULL;
+    zassert_equal(list_root(&table), 10);
+    fd_table_destroy(&table);
+}
+
+/* Each one has a descriptor in a table that is not large */
+ZTEST(wasi_file, test_list_does_not_lose_descriptors)
+{
+    for (int i = 0; i < 2 * CONFIG_ZVFS_OPEN_MAX; i++) {
+        struct fd_table table;
+        os_file_handle handle;
+
+        zassert_equal(os_open_preopendir(ROOT, &handle), __WASI_ESUCCESS);
+        zassert_true(fd_table_init(&table));
+        zassert_true(fd_table_insert_existing(&table, ROOT_FD, handle, false));
+        list_root(&table);
+        fd_table_destroy(&table);
+    }
 }

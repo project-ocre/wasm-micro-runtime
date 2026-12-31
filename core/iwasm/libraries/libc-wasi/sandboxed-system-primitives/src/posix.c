@@ -1839,7 +1839,8 @@ wasmtime_ssp_fd_readdir(wasm_exec_env_t exec_env, struct fd_table *curfds,
 
     // Create a directory handle if none has been opened yet.
     mutex_lock(&fo->directory.lock);
-    if (!os_is_dir_stream_valid(&fo->directory.handle)) {
+    const bool is_new = !os_is_dir_stream_valid(&fo->directory.handle);
+    if (is_new) {
         error = os_fdopendir(fo->file_handle, &fo->directory.handle);
         if (error != __WASI_ESUCCESS) {
             mutex_unlock(&fo->directory.lock);
@@ -1850,8 +1851,10 @@ wasmtime_ssp_fd_readdir(wasm_exec_env_t exec_env, struct fd_table *curfds,
     }
 
     // Seek to the right position if the requested offset does not match
-    // the current offset.
-    if (fo->directory.offset != cookie) {
+    // the current offset. Always do this for the start: if the directory was
+    // empty until now, the offset is still the one of the start.
+    if (fo->directory.offset != cookie
+        || (cookie == __WASI_DIRCOOKIE_START && !is_new)) {
         if (cookie == __WASI_DIRCOOKIE_START)
             os_rewinddir(fo->directory.handle);
         else
