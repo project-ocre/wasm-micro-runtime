@@ -355,3 +355,49 @@ ZTEST(wasi_file, test_only_one_thread_creates_a_file)
 
     zassert_equal(created, 1);
 }
+
+static void
+check_append(os_file_handle file, bool expected)
+{
+    __wasi_fdflags_t flags = 0;
+
+    zassert_equal(os_file_get_fdflags(file, &flags), __WASI_ESUCCESS);
+    zassert_equal(flags, expected ? __WASI_FDFLAG_APPEND : 0);
+}
+
+ZTEST(wasi_file, test_change_append)
+{
+    __wasi_filesize_t position = 0;
+    os_file_handle file;
+
+    remove_files();
+    file = open_file("append", __WASI_O_CREAT, 0);
+    check_append(file, false);
+    write_text(file, "abc");
+
+    zassert_equal(os_file_set_fdflags(file, __WASI_FDFLAG_APPEND),
+                  __WASI_ESUCCESS);
+    check_append(file, true);
+    zassert_equal(os_lseek(file, 0, __WASI_WHENCE_SET, &position),
+                  __WASI_ESUCCESS);
+    write_text(file, "de");
+
+    zassert_equal(os_file_set_fdflags(file, 0), __WASI_ESUCCESS);
+    check_append(file, false);
+    zassert_equal(os_lseek(file, 0, __WASI_WHENCE_SET, &position),
+                  __WASI_ESUCCESS);
+    write_text(file, "X");
+    zassert_equal(os_close(file, false), __WASI_ESUCCESS);
+    check_content("append", "Xbcde");
+
+    /* Also if the file is opened with the flag */
+    file = open_file("append", 0, __WASI_FDFLAG_APPEND);
+    check_append(file, true);
+    write_text(file, "f");
+    zassert_equal(os_file_set_fdflags(file, 0), __WASI_ESUCCESS);
+    zassert_equal(os_lseek(file, 1, __WASI_WHENCE_SET, &position),
+                  __WASI_ESUCCESS);
+    write_text(file, "Y");
+    zassert_equal(os_close(file, false), __WASI_ESUCCESS);
+    check_content("append", "XYcdef");
+}

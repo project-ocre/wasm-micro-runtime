@@ -293,6 +293,7 @@ zephyr_fs_alloc_obj(bool is_dir, const char *path, int *index)
             ptr->used = true;
             ptr->is_dir = is_dir;
             ptr->position = 0;
+            ptr->is_append = false;
             k_mutex_init(&ptr->lock);
             ptr->dir_index = 0;
             size_t path_len = strlen(path) + 1;
@@ -447,7 +448,7 @@ os_file_get_fdflags(os_file_handle handle, __wasi_fdflags_t *flags)
 
     GET_FILE_SYSTEM_DESCRIPTOR(handle->fd, ptr);
 
-    if ((ptr->file.flags & FS_O_APPEND) != 0) {
+    if (ptr->is_append) {
         *flags |= __WASI_FDFLAG_APPEND;
     }
     /* Others flags:
@@ -492,9 +493,7 @@ os_file_set_fdflags(os_file_handle handle, __wasi_fdflags_t flags)
 
     GET_FILE_SYSTEM_DESCRIPTOR(handle->fd, ptr);
 
-    if ((flags & __WASI_FDFLAG_APPEND) != 0) {
-        ptr->file.flags |= FS_O_APPEND;
-    }
+    ptr->is_append = (flags & __WASI_FDFLAG_APPEND) != 0;
     /* Same as above */
     return __WASI_ESUCCESS;
 }
@@ -589,10 +588,9 @@ wasi_flags_to_zephyr(__wasi_oflags_t oflags, __wasi_fdflags_t fd_flags,
     /* __WASI_O_EXCL and __WASI_O_DIRECTORY have no equivalent in Zephyr. They
      * are handled by os_openat(). */
 
-    // Convert file descriptor flags.
-    if ((fd_flags & __WASI_FDFLAG_APPEND) != 0) {
-        mode |= FS_O_APPEND;
-    }
+    /* Convert file descriptor flags. __WASI_FDFLAG_APPEND is handled by
+     * write_buffers(), because the file systems only look at FS_O_APPEND when
+     * the file is opened, and the module can change the flag later. */
     if (((fd_flags & __WASI_FDFLAG_DSYNC) != 0)
         || ((fd_flags & __WASI_FDFLAG_RSYNC) != 0)
         || ((fd_flags & __WASI_FDFLAG_SYNC) != 0)
@@ -672,6 +670,7 @@ os_openat(os_file_handle handle, const char *path, __wasi_oflags_t oflags,
         struct fs_dirent existing;
 
         fs_file_t_init(&ptr->file);
+        ptr->is_append = (fd_flags & __WASI_FDFLAG_APPEND) != 0;
 
         /* Held across fs_open() so that nobody else can create or rename a file
            to this name after the check for __WASI_O_EXCL */
@@ -833,8 +832,8 @@ read_buffers(struct zephyr_fs_desc *ptr, const struct __wasi_iovec_t *iov,
     return __WASI_ESUCCESS;
 }
 
-/* Write each buffer to `position`, and move it. The caller must hold
-   ptr->lock. */
+/* Write each buffer to `position`, or to the end if the file appends, and move
+   `position`. The caller must hold ptr->lock. */
 static __wasi_errno_t
 write_buffers(struct zephyr_fs_desc *ptr, const struct __wasi_ciovec_t *iov,
               int iovcnt, off_t *position, size_t *nwritten)
@@ -843,7 +842,8 @@ write_buffers(struct zephyr_fs_desc *ptr, const struct __wasi_ciovec_t *iov,
     off_t end;
     int rc;
 
-    rc = fs_seek(&ptr->file, *position, FS_SEEK_SET);
+    rc = ptr->is_append ? fs_seek(&ptr->file, 0, FS_SEEK_END)
+                        : fs_seek(&ptr->file, *position, FS_SEEK_SET);
     if (rc < 0) {
         return convert_errno(-rc);
     }
