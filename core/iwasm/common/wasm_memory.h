@@ -20,6 +20,25 @@ extern "C" {
     BH_ATOMIC_64_LOAD(memory->memory_data_size)
 #define SET_LINEAR_MEMORY_SIZE(memory, size) \
     BH_ATOMIC_64_STORE(memory->memory_data_size, size)
+#elif WASM_ENABLE_SHARED_MEMORY != 0 && BH_ATOMIC_32_IS_ATOMIC != 0 \
+    && UINTPTR_MAX == UINT32_MAX
+/* The size is less than 4 GiB on a 32-bit platform. So get it from the end of
+ * the memory, which can be read at once: the interpreters need the size for
+ * each access, and a lock would make all the threads wait for each other. A
+ * shared memory does not move when it grows. */
+static inline uint64
+GET_LINEAR_MEMORY_SIZE(const WASMMemoryInstance *memory)
+{
+    return (uintptr_t)BH_ATOMIC_32_LOAD(memory->memory_data_end)
+           - (uintptr_t)memory->memory_data;
+}
+static inline void
+SET_LINEAR_MEMORY_SIZE(WASMMemoryInstance *memory, uint64 size)
+{
+    memory->memory_data_size = size;
+    BH_ATOMIC_32_STORE(memory->memory_data_end,
+                       memory->memory_data + (uint32)size);
+}
 #elif WASM_ENABLE_SHARED_MEMORY != 0
 static inline uint64
 GET_LINEAR_MEMORY_SIZE(const WASMMemoryInstance *memory)

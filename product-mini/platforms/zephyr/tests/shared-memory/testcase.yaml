@@ -1,0 +1,18 @@
+# Copyright (c) contributors to Project Ocre,
+# which has been established as Project Ocre a Series of LF Projects, LLC
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+common:
+  tags: wamr ztest shared_memory
+  harness: ztest
+tests:
+  wamr.zephyr.shared_memory:
+    platform_allow:
+      - native_sim
+      - mps2/an521/cpu0
+  wamr.zephyr.shared_memory.fast_interp:
+    platform_allow:
+      - native_sim
+      - mps2/an521/cpu0
+    extra_configs:
+      - CONFIG_WAMR_FAST_INTERP=y
