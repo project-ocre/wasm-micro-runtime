@@ -1,0 +1,10 @@
+/*
+ * Copyright (c) contributors to Project Ocre,
+ * which has been established as Project Ocre a Series of LF Projects, LLC
+ * SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+ */
+
+/* The tests need more than the default 16 KB */
+&storage_partition {
+    reg = <0xfc000 DT_SIZE_K(256)>;
+};

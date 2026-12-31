@@ -1,0 +1,11 @@
+# Copyright (c) contributors to Project Ocre,
+# which has been established as Project Ocre a Series of LF Projects, LLC
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+common:
+  tags: wamr ztest libc_wasi
+  harness: ztest
+tests:
+  wamr.zephyr.libc_wasi:
+    platform_allow:
+      - native_sim

@@ -268,6 +268,8 @@ typedef struct zephyr_fs_desc {
         struct fs_file_t file;
         struct fs_dir_t dir;
     };
+    struct k_mutex lock; // for the operations that use the position
+    off_t position;      // the one of file is also moved by pread and pwrite
     bool is_dir;
     bool used;
     uint32_t dir_index; // DSK: supprt for rewind and seek

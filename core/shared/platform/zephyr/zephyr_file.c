@@ -292,6 +292,8 @@ zephyr_fs_alloc_obj(bool is_dir, const char *path, int *index)
             ptr = &desc_array[i];
             ptr->used = true;
             ptr->is_dir = is_dir;
+            ptr->position = 0;
+            k_mutex_init(&ptr->lock);
             ptr->dir_index = 0;
             size_t path_len = strlen(path) + 1;
             ptr->path = BH_MALLOC(path_len);
@@ -799,6 +801,88 @@ os_close(os_file_handle handle, bool is_stdio)
     return __WASI_ESUCCESS;
 }
 
+/* Read into each buffer from `position`, and move it. The caller must hold
+   ptr->lock. */
+static __wasi_errno_t
+read_buffers(struct zephyr_fs_desc *ptr, const struct __wasi_iovec_t *iov,
+             int iovcnt, off_t *position, size_t *nread)
+{
+    ssize_t bytes_read = 0, total_read = 0;
+    off_t end;
+    int rc;
+
+    rc = fs_seek(&ptr->file, *position, FS_SEEK_SET);
+    if (rc < 0) {
+        return convert_errno(-rc);
+    }
+
+    for (int i = 0; i < iovcnt; i++) {
+        bytes_read = fs_read(&ptr->file, iov[i].buf, iov[i].buf_len);
+        if (bytes_read < 0) {
+            break;
+        }
+
+        total_read += bytes_read;
+
+        /*  If we read less than we asked for, stop reading
+            bytes_read being a non-negative value was already checked */
+        if ((size_t)bytes_read < iov[i].buf_len) {
+            break;
+        }
+    }
+
+    end = fs_tell(&ptr->file);
+    *position = end >= 0 ? end : *position + total_read;
+    if (bytes_read < 0) {
+        return convert_errno(-bytes_read);
+    }
+
+    *nread = total_read;
+
+    return __WASI_ESUCCESS;
+}
+
+/* Write each buffer to `position`, and move it. The caller must hold
+   ptr->lock. */
+static __wasi_errno_t
+write_buffers(struct zephyr_fs_desc *ptr, const struct __wasi_ciovec_t *iov,
+              int iovcnt, off_t *position, size_t *nwritten)
+{
+    ssize_t bytes_written = 0, total_written = 0;
+    off_t end;
+    int rc;
+
+    rc = fs_seek(&ptr->file, *position, FS_SEEK_SET);
+    if (rc < 0) {
+        return convert_errno(-rc);
+    }
+
+    for (int i = 0; i < iovcnt; i++) {
+        bytes_written = fs_write(&ptr->file, iov[i].buf, iov[i].buf_len);
+        if (bytes_written < 0) {
+            break;
+        }
+
+        total_written += bytes_written;
+
+        /*  If we wrote less than we asked for, stop writing
+            bytes_read being a non-negative value was already checked */
+        if ((size_t)bytes_written < iov[i].buf_len) {
+            break;
+        }
+    }
+
+    end = fs_tell(&ptr->file);
+    *position = end >= 0 ? end : *position + total_written;
+    if (bytes_written < 0) {
+        return convert_errno(-bytes_written);
+    }
+
+    *nwritten = total_written;
+
+    return __WASI_ESUCCESS;
+}
+
 __wasi_errno_t
 os_preadv(os_file_handle handle, const struct __wasi_iovec_t *iov, int iovcnt,
           __wasi_filesize_t offset, size_t *nread)
@@ -813,36 +897,15 @@ os_preadv(os_file_handle handle, const struct __wasi_iovec_t *iov, int iovcnt,
     }
 
     struct zephyr_fs_desc *ptr = NULL;
-    int rc;
-    ssize_t total_read = 0;
+    off_t position = (off_t)offset;
 
     GET_FILE_SYSTEM_DESCRIPTOR(handle->fd, ptr);
 
-    // Seek to the offset
-    rc = fs_seek(&ptr->file, offset, FS_SEEK_SET);
-    if (rc < 0) {
-        return convert_errno(-rc);
-    }
+    k_mutex_lock(&ptr->lock, K_FOREVER);
+    __wasi_errno_t err = read_buffers(ptr, iov, iovcnt, &position, nread);
+    k_mutex_unlock(&ptr->lock);
 
-    // Read data into each buffer
-    for (int i = 0; i < iovcnt; i++) {
-        ssize_t bytes_read = fs_read(&ptr->file, iov[i].buf, iov[i].buf_len);
-        if (bytes_read < 0) {
-            return convert_errno(-bytes_read);
-        }
-
-        total_read += bytes_read;
-
-        /*  If we read less than we asked for, stop reading
-            bytes_read being a non-negative value was already checked */
-        if ((size_t)bytes_read < iov[i].buf_len) {
-            break;
-        }
-    }
-
-    *nread = total_read;
-
-    return __WASI_ESUCCESS;
+    return err;
 }
 
 __wasi_errno_t
@@ -859,36 +922,15 @@ os_pwritev(os_file_handle handle, const struct __wasi_ciovec_t *iov, int iovcnt,
     }
 
     struct zephyr_fs_desc *ptr = NULL;
-    ssize_t total_written = 0;
+    off_t position = (off_t)offset;
 
     GET_FILE_SYSTEM_DESCRIPTOR(handle->fd, ptr);
 
-    // Seek to the offset
-    int rc = fs_seek(&ptr->file, offset, FS_SEEK_SET);
-    if (rc < 0) {
-        return convert_errno(-rc);
-    }
+    k_mutex_lock(&ptr->lock, K_FOREVER);
+    __wasi_errno_t err = write_buffers(ptr, iov, iovcnt, &position, nwritten);
+    k_mutex_unlock(&ptr->lock);
 
-    // Write data from each buffer
-    for (int i = 0; i < iovcnt; i++) {
-        ssize_t bytes_written =
-            fs_write(&ptr->file, iov[i].buf, iov[i].buf_len);
-        if (bytes_written < 0) {
-            return convert_errno(-bytes_written);
-        }
-
-        total_written += bytes_written;
-
-        /*  If we wrote less than we asked for, stop writing
-            bytes_read being a non-negative value was already checked */
-        if ((size_t)bytes_written < iov[i].buf_len) {
-            break;
-        }
-    }
-
-    *nwritten = total_written;
-
-    return __WASI_ESUCCESS;
+    return err;
 }
 
 __wasi_errno_t
@@ -936,26 +978,11 @@ os_readv(os_file_handle handle, const struct __wasi_iovec_t *iov, int iovcnt,
 
     GET_FILE_SYSTEM_DESCRIPTOR(handle->fd, ptr);
 
-    // Read data into each buffer
-    for (int i = 0; i < iovcnt; i++) {
-        ssize_t bytes_read = fs_read(&ptr->file, iov[i].buf, iov[i].buf_len);
-        if (bytes_read < 0) {
-            // If an error occurred, return it
-            return convert_errno(-bytes_read);
-        }
+    k_mutex_lock(&ptr->lock, K_FOREVER);
+    __wasi_errno_t err = read_buffers(ptr, iov, iovcnt, &ptr->position, nread);
+    k_mutex_unlock(&ptr->lock);
 
-        total_read += bytes_read;
-
-        /*  If we read less than we asked for, stop reading
-            bytes_read being a non-negative value was already checked */
-        if ((size_t)bytes_read < iov[i].buf_len) {
-            break;
-        }
-    }
-
-    *nread = total_read;
-
-    return __WASI_ESUCCESS;
+    return err;
 }
 
 __wasi_errno_t
@@ -1011,26 +1038,12 @@ os_writev(os_file_handle handle, const struct __wasi_ciovec_t *iov, int iovcnt,
     struct zephyr_fs_desc *ptr = NULL;
     GET_FILE_SYSTEM_DESCRIPTOR(handle->fd, ptr);
 
-    // Write data from each buffer
-    for (int i = 0; i < iovcnt; i++) {
-        ssize_t bytes_written =
-            fs_write(&ptr->file, iov[i].buf, iov[i].buf_len);
-        if (bytes_written < 0) {
-            return convert_errno(-bytes_written);
-        }
+    k_mutex_lock(&ptr->lock, K_FOREVER);
+    __wasi_errno_t err =
+        write_buffers(ptr, iov, iovcnt, &ptr->position, nwritten);
+    k_mutex_unlock(&ptr->lock);
 
-        total_written += bytes_written;
-
-        /*  If we wrote less than we asked for, stop writing
-            bytes_read being a non-negative value was already checked */
-        if ((size_t)bytes_written < iov[i].buf_len) {
-            break;
-        }
-    }
-
-    *nwritten = total_written;
-
-    return __WASI_ESUCCESS;
+    return err;
 }
 
 __wasi_errno_t
@@ -1054,7 +1067,9 @@ os_ftruncate(os_file_handle handle, __wasi_filesize_t size)
     struct zephyr_fs_desc *ptr = NULL;
     GET_FILE_SYSTEM_DESCRIPTOR(handle->fd, ptr);
 
+    k_mutex_lock(&ptr->lock, K_FOREVER);
     int rc = fs_truncate(&ptr->file, (off_t)size);
+    k_mutex_unlock(&ptr->lock);
     if (rc < 0) {
         return convert_errno(-rc);
     }
@@ -1383,13 +1398,22 @@ os_lseek(os_file_handle handle, __wasi_filedelta_t offset,
             return __WASI_EINVAL;
     }
 
-    int rc = fs_seek(&ptr->file, (off_t)offset, zwhence);
+    k_mutex_lock(&ptr->lock, K_FOREVER);
+    int rc = fs_seek(&ptr->file, ptr->position, FS_SEEK_SET);
+    if (rc >= 0) {
+        rc = fs_seek(&ptr->file, (off_t)offset, zwhence);
+    }
     if (rc < 0) {
+        k_mutex_unlock(&ptr->lock);
         return convert_errno(-rc);
     }
 
     // fs_seek() returns 0 on success, not the new position: ask for it.
     off_t pos = fs_tell(&ptr->file);
+    if (pos >= 0) {
+        ptr->position = pos;
+    }
+    k_mutex_unlock(&ptr->lock);
     if (pos < 0) {
         return convert_errno((int)-pos);
     }
