@@ -2467,20 +2467,33 @@ wasi_sched_yield(wasm_exec_env_t exec_env)
         return err;                                      \
     }
 
-#define DEFINE_INTERRUPTIBLE(func_name, params, args)    \
-    static wasi_errno_t interruptible_##func_name params \
-    {                                                    \
-        wasi_errno_t err;                                \
-        wasm_runtime_handle_interrupt(exec_env);         \
-        err = wasi_##func_name args;                     \
-        wasm_runtime_handle_interrupt(exec_env);         \
-        return err;                                      \
+/* The other code can also grow the linear memory, which can move it. So for the
+   pointers of a call that starts after it, KEEP gets their offsets before, and
+   USE the new addresses. */
+#define KEEP(n, pointer) offsets[n] = addr_native_to_app((void *)(pointer))
+#define USE(n, pointer) pointer = addr_app_to_native(offsets[n])
+
+#define DEFINE_INTERRUPTIBLE(func_name, params, args, keep, use)    \
+    static wasi_errno_t interruptible_##func_name params            \
+    {                                                               \
+        wasm_module_inst_t module_inst = get_module_inst(exec_env); \
+        uint64 offsets[3];                                          \
+        wasi_errno_t err;                                           \
+        if (wasm_runtime_is_interrupted(exec_env)) {                \
+            keep;                                                   \
+            wasm_runtime_handle_interrupt(exec_env);                \
+            use;                                                    \
+        }                                                           \
+        err = wasi_##func_name args;                                \
+        wasm_runtime_handle_interrupt(exec_env);                    \
+        return err;                                                 \
     }
 
 DEFINE_INTERRUPTIBLE(clock_time_get,
                      (wasm_exec_env_t exec_env, wasi_clockid_t clock_id,
                       wasi_timestamp_t precision, wasi_timestamp_t *time),
-                     (exec_env, clock_id, precision, time))
+                     (exec_env, clock_id, precision, time), (KEEP(0, time)),
+                     (USE(0, time)))
 
 DEFINE_WAITING(fd_pread,
                (wasm_exec_env_t exec_env, wasi_fd_t fd, iovec_app_t *iovec_app,
@@ -2491,7 +2504,9 @@ DEFINE_INTERRUPTIBLE(fd_pwrite,
                      (wasm_exec_env_t exec_env, wasi_fd_t fd,
                       const iovec_app_t *iovec_app, uint32 iovs_len,
                       wasi_filesize_t offset, uint32 *nwritten_app),
-                     (exec_env, fd, iovec_app, iovs_len, offset, nwritten_app))
+                     (exec_env, fd, iovec_app, iovs_len, offset, nwritten_app),
+                     (KEEP(0, iovec_app), KEEP(1, nwritten_app)),
+                     (USE(0, iovec_app), USE(1, nwritten_app)))
 
 DEFINE_WAITING(fd_read,
                (wasm_exec_env_t exec_env, wasi_fd_t fd,
@@ -2503,7 +2518,9 @@ DEFINE_INTERRUPTIBLE(fd_write,
                      (wasm_exec_env_t exec_env, wasi_fd_t fd,
                       const iovec_app_t *iovec_app, uint32 iovs_len,
                       uint32 *nwritten_app),
-                     (exec_env, fd, iovec_app, iovs_len, nwritten_app))
+                     (exec_env, fd, iovec_app, iovs_len, nwritten_app),
+                     (KEEP(0, iovec_app), KEEP(1, nwritten_app)),
+                     (USE(0, iovec_app), USE(1, nwritten_app)))
 
 DEFINE_WAITING(poll_oneoff,
                (wasm_exec_env_t exec_env, const wasi_subscription_t *in,
@@ -2518,7 +2535,7 @@ DEFINE_WAITING(sock_accept,
 DEFINE_INTERRUPTIBLE(sock_connect,
                      (wasm_exec_env_t exec_env, wasi_fd_t fd,
                       wasi_addr_t *addr),
-                     (exec_env, fd, addr))
+                     (exec_env, fd, addr), (KEEP(0, addr)), (USE(0, addr)))
 
 DEFINE_WAITING(sock_recv,
                (wasm_exec_env_t exec_env, wasi_fd_t sock, iovec_app_t *ri_data,
@@ -2539,17 +2556,21 @@ DEFINE_INTERRUPTIBLE(sock_send,
                       const iovec_app_t *si_data, uint32 si_data_len,
                       wasi_siflags_t si_flags, uint32 *so_data_len),
                      (exec_env, sock, si_data, si_data_len, si_flags,
-                      so_data_len))
+                      so_data_len),
+                     (KEEP(0, si_data), KEEP(1, so_data_len)),
+                     (USE(0, si_data), USE(1, so_data_len)))
 
-DEFINE_INTERRUPTIBLE(sock_send_to,
-                     (wasm_exec_env_t exec_env, wasi_fd_t sock,
-                      const iovec_app_t *si_data, uint32 si_data_len,
-                      wasi_siflags_t si_flags, const __wasi_addr_t *dest_addr,
-                      uint32 *so_data_len),
-                     (exec_env, sock, si_data, si_data_len, si_flags, dest_addr,
-                      so_data_len))
+DEFINE_INTERRUPTIBLE(
+    sock_send_to,
+    (wasm_exec_env_t exec_env, wasi_fd_t sock, const iovec_app_t *si_data,
+     uint32 si_data_len, wasi_siflags_t si_flags,
+     const __wasi_addr_t *dest_addr, uint32 *so_data_len),
+    (exec_env, sock, si_data, si_data_len, si_flags, dest_addr, so_data_len),
+    (KEEP(0, si_data), KEEP(1, dest_addr), KEEP(2, so_data_len)),
+    (USE(0, si_data), USE(1, dest_addr), USE(2, so_data_len)))
 
-DEFINE_INTERRUPTIBLE(sched_yield, (wasm_exec_env_t exec_env), (exec_env))
+DEFINE_INTERRUPTIBLE(sched_yield, (wasm_exec_env_t exec_env), (exec_env),
+                     (void)module_inst, (void)offsets)
 
 /* clang-format off */
 #define REG_NATIVE_FUNC(func_name, signature) \

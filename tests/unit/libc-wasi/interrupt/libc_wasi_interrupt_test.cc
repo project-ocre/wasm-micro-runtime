@@ -14,6 +14,7 @@
 #include <future>
 #include <thread>
 
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include "wasm_export.h"
@@ -32,6 +33,12 @@ static const uint32_t WASI_ESUCCESS = 0;
 static const uint32_t WASI_EINTR = 27;
 static const uint32_t SIGNAL = 15;
 
+static uint8_t *
+memory_of(wasm_module_inst_t inst)
+{
+    return (uint8_t *)wasm_runtime_addr_app_to_native(inst, 0);
+}
+
 static void
 call_handler(wasm_exec_env_t exec_env, void *user_data)
 {
@@ -40,8 +47,29 @@ call_handler(wasm_exec_env_t exec_env, void *user_data)
     wasm_function_inst_t func =
         wasm_runtime_lookup_function(inst, (const char *)user_data);
 
+#if WASM_DISABLE_HW_BOUND_CHECK != 0
+    /* The memory cannot grow where it is, so it has to move */
+    wasm_memory_inst_t memory = wasm_runtime_get_default_memory(inst);
+    uint8_t *start = memory_of(inst);
+    uint8_t *end = start
+                   + wasm_memory_get_cur_page_count(memory)
+                         * wasm_memory_get_bytes_per_page(memory);
+    size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    void *next = mmap(end, page, PROT_NONE,
+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+#endif
+
     /* if it fails, there is an exception in the instance */
-    wasm_runtime_call_wasm(exec_env, func, 1, argv);
+    if (wasm_runtime_call_wasm(exec_env, func, 1, argv)) {
+#if WASM_DISABLE_HW_BOUND_CHECK != 0
+        EXPECT_NE(memory_of(inst), start);
+#endif
+    }
+
+#if WASM_DISABLE_HW_BOUND_CHECK != 0
+    if (next != MAP_FAILED)
+        munmap(next, page);
+#endif
 }
 
 class InterruptTest : public ::testing::Test
