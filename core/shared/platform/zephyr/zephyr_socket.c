@@ -238,6 +238,7 @@ os_socket_create(bh_socket_t *sock, bool is_ipv4, bool is_tcp)
     }
 
     (*sock)->is_sock = true;
+    (*sock)->is_dgram = !is_tcp;
     (*sock)->is_stdio = false;
     (*sock)->raw_fd = -1;
     (*sock)->recv_timeout_ms = -1;
@@ -346,6 +347,7 @@ os_socket_accept(bh_socket_t server_sock, bh_socket_t *sock, void *addr,
     }
 
     (*sock)->is_sock = true;
+    (*sock)->is_dgram = server_sock->is_dgram;
     (*sock)->is_stdio = false;
     (*sock)->raw_fd = -1;
     (*sock)->recv_timeout_ms = -1;

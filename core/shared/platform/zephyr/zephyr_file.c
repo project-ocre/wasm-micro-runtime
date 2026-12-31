@@ -333,7 +333,7 @@ __wasi_errno_t
 os_fstat(os_file_handle handle, struct __wasi_filestat_t *buf)
 {
     struct zephyr_fs_desc *ptr = NULL;
-    int socktype, rc;
+    int rc;
 
     if (!handle->is_sock) {
 
@@ -375,28 +375,8 @@ os_fstat(os_file_handle handle, struct __wasi_filestat_t *buf)
         // return os_fstatat(handle, ptr->path, buf, 0);
     }
     else {
-        // socklen_t socktypelen = sizeof(socktype);
-        // rc = zsock_getsockopt(handle->fd, SOL_SOCKET, SO_TYPE, &socktype,
-        // &socktypelen); Using `zsock_getsockopt` will add a dependency on the
-        // network stack
-        // TODO: may add a type to the `zephyr_handle`.
-        rc = 1;
-        socktype = SOCK_STREAM;
-        if (rc < 0) {
-            return convert_errno(-rc);
-        }
-
-        switch (socktype) {
-            case SOCK_DGRAM:
-                buf->st_filetype = __WASI_FILETYPE_SOCKET_DGRAM;
-                break;
-            case SOCK_STREAM:
-                buf->st_filetype = __WASI_FILETYPE_SOCKET_STREAM;
-                break;
-            default:
-                buf->st_filetype = __WASI_FILETYPE_UNKNOWN;
-                break;
-        }
+        buf->st_filetype = handle->is_dgram ? __WASI_FILETYPE_SOCKET_DGRAM
+                                            : __WASI_FILETYPE_SOCKET_STREAM;
         buf->st_size = 0;
         buf->st_atim = 0;
         buf->st_mtim = 0;
