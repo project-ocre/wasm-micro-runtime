@@ -1109,7 +1109,8 @@ os_socket_set_ip_add_membership(bh_socket_t socket,
 #endif
     }
     else {
-        struct ip_mreqn mreq;
+        /* imr_ifindex must be 0, or Zephyr does not use imr_address */
+        struct ip_mreqn mreq = { 0 };
         mreq.imr_multiaddr.s_addr = imr_multiaddr->ipv4;
         mreq.imr_address.s_addr = imr_interface;
 
@@ -1150,7 +1151,8 @@ os_socket_set_ip_drop_membership(bh_socket_t socket,
 #endif
     }
     else {
-        struct ip_mreqn mreq;
+        /* imr_ifindex must be 0, or Zephyr does not use imr_address */
+        struct ip_mreqn mreq = { 0 };
         mreq.imr_multiaddr.s_addr = imr_multiaddr->ipv4;
         mreq.imr_address.s_addr = imr_interface;
 

@@ -12,3 +12,5 @@ target_link_libraries(app PRIVATE LITTLEFS)
 
 # The tests run another thread between two of these calls
 zephyr_ld_options(-Wl,--wrap=fs_seek)
+# and look at the options of a socket
+zephyr_ld_options(-Wl,--wrap=z_impl_zsock_setsockopt)
