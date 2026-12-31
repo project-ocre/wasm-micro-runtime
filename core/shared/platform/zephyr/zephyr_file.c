@@ -426,8 +426,9 @@ os_fstatat(os_file_handle handle, const char *path,
 __wasi_errno_t
 os_file_get_fdflags(os_file_handle handle, __wasi_fdflags_t *flags)
 {
+    *flags = 0;
+
     if (handle->is_sock) {
-        *flags = 0;
         int f = fcntl(handle->fd, F_GETFL, 0);
         if (f < 0) {
             return __WASI_EBADF;
@@ -442,7 +443,6 @@ os_file_get_fdflags(os_file_handle handle, __wasi_fdflags_t *flags)
 
     struct zephyr_fs_desc *ptr = NULL;
     if (os_is_virtual_fd(handle->fd)) {
-        *flags = 0;
         return __WASI_ESUCCESS;
     }
 

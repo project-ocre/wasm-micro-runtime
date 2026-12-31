@@ -401,3 +401,25 @@ ZTEST(wasi_file, test_change_append)
     zassert_equal(os_close(file, false), __WASI_ESUCCESS);
     check_content("append", "XYcdef");
 }
+
+/* The caller passes a variable without a value */
+ZTEST(wasi_file, test_flags_have_a_value)
+{
+    __wasi_fdflags_t flags = 0xffff;
+    os_file_handle file;
+
+    zassert_equal(os_file_get_fdflags(root, &flags), __WASI_ESUCCESS);
+    zassert_equal(flags, 0);
+
+    file = open_file("flags", __WASI_O_CREAT, 0);
+    flags = 0xffff;
+    zassert_equal(os_file_get_fdflags(file, &flags), __WASI_ESUCCESS);
+    zassert_equal(flags, 0);
+    zassert_equal(os_close(file, false), __WASI_ESUCCESS);
+
+    file = open_file("flags", 0, __WASI_FDFLAG_APPEND);
+    flags = 0xffff;
+    zassert_equal(os_file_get_fdflags(file, &flags), __WASI_ESUCCESS);
+    zassert_equal(flags, __WASI_FDFLAG_APPEND);
+    zassert_equal(os_close(file, false), __WASI_ESUCCESS);
+}
