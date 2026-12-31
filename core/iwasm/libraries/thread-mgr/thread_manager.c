@@ -705,6 +705,36 @@ thread_manager_start_routine(void *arg)
     return ret;
 }
 
+/* How long a new thread waits for one that is ending, in microseconds */
+#define ENDING_THREAD_TIMEOUT (100 * 1000)
+
+/* A program can know that a thread has ended before it has left the cluster: in
+   the threads of WASI, pthread_join() only waits until the function of the
+   thread is over. So if there is no place for a new thread, wait for a short
+   time until the cluster has less than thread_num threads. This releases the
+   lock of the cluster, which the caller must hold, while it waits. */
+static bool
+wait_for_ending_thread(WASMCluster *cluster, WASMExecEnv *exec_env,
+                       uint32 thread_num)
+{
+    uint64 start = os_time_get_boot_us();
+
+    while (cluster->exec_env_list.len >= thread_num) {
+        if (cluster->exec_env_list.len == 1 /* only the current thread */
+            || cluster->has_exception || cluster->processing
+            || os_time_get_boot_us() - start >= ENDING_THREAD_TIMEOUT)
+            return false;
+
+        os_mutex_unlock(&cluster->lock);
+        os_mutex_lock(&exec_env->wait_lock);
+        os_cond_reltimedwait(&exec_env->wait_cond, &exec_env->wait_lock, 1000);
+        os_mutex_unlock(&exec_env->wait_lock);
+        os_mutex_lock(&cluster->lock);
+    }
+
+    return true;
+}
+
 int32
 wasm_cluster_create_thread(WASMExecEnv *exec_env,
                            wasm_module_inst_t module_inst,
@@ -715,12 +745,16 @@ wasm_cluster_create_thread(WASMExecEnv *exec_env,
     WASMCluster *cluster;
     WASMExecEnv *new_exec_env;
     korp_tid tid;
+    bool is_retry = false;
 
     cluster = wasm_exec_env_get_cluster(exec_env);
     bh_assert(cluster);
 
     os_mutex_lock(&cluster->lock);
 
+    wait_for_ending_thread(cluster, exec_env, cluster_max_thread_num + 1);
+
+retry:
     if (cluster->has_exception || cluster->processing) {
         goto fail1;
     }
@@ -777,6 +811,14 @@ wasm_cluster_create_thread(WASMExecEnv *exec_env,
 
 fail3:
     wasm_cluster_del_exec_env_internal(cluster, new_exec_env, false);
+    /* The platform can also have a limit for the threads */
+    if (!is_retry
+        && wait_for_ending_thread(cluster, exec_env,
+                                  cluster->exec_env_list.len)) {
+        wasm_exec_env_destroy_internal(new_exec_env);
+        is_retry = true;
+        goto retry;
+    }
 fail2:
     wasm_exec_env_destroy_internal(new_exec_env);
 fail1:

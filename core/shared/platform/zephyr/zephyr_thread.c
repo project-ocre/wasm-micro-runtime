@@ -572,6 +572,45 @@ detached_thread_data_reap(void)
     }
 }
 
+/* How long a new worker waits for the slot of a detached one that is ending */
+#define DETACHED_WORKER_TIMEOUT_MS 100
+
+static size_t
+thread_pool_find_free_slot_locked(void)
+{
+    size_t i;
+
+    for (i = 0; i < wamr_thread_pool.thread_count; i++) {
+        if (!wamr_thread_pool_occupied[i]) {
+            break;
+        }
+    }
+
+    return i;
+}
+
+/* Nobody joins these workers, and nobody knows when they have ended. The thread
+ * manager detaches each worker at its end, so its slot will be free soon.
+ */
+static bool
+has_detached_worker_locked(void)
+{
+    os_thread_data *thread_data;
+
+    if (detached_thread_data_list != NULL) {
+        return true;
+    }
+
+    for (thread_data = thread_data_list; thread_data != NULL;
+         thread_data = thread_data->next) {
+        if (thread_data->state == WAMR_THREAD_DETACHED_RUNNING) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 #if defined(CONFIG_ZTEST)
 /* Native caller identities no longer reveal whether the thread subsystem is
  * live, so tests observe deferred/refused shutdown directly.
@@ -828,7 +867,7 @@ os_thread_create_with_prio(korp_tid *p_tid, thread_start_routine_t start,
     k_tid_t tid = NULL;
     k_thread_stack_t *stack;
     bool user_context = k_is_user_context();
-    size_t pool_index = 0U;
+    int64_t deadline;
     size_t i;
 
     if (!p_tid || !start || !stack_size) {
@@ -878,11 +917,14 @@ os_thread_create_with_prio(korp_tid *p_tid, thread_start_routine_t start,
     thread_data->state = WAMR_THREAD_RESERVED;
 
     zmutex_lock(&thread_pool_lock, K_FOREVER);
-    for (i = 0; i < wamr_thread_pool.thread_count; i++) {
-        if (!wamr_thread_pool_occupied[i]) {
-            pool_index = i;
-            break;
-        }
+    deadline = k_uptime_get() + DETACHED_WORKER_TIMEOUT_MS;
+    while ((i = thread_pool_find_free_slot_locked())
+               == wamr_thread_pool.thread_count
+           && has_detached_worker_locked() && k_uptime_get() < deadline) {
+        zmutex_unlock(&thread_pool_lock);
+        k_msleep(1);
+        detached_thread_data_reap();
+        zmutex_lock(&thread_pool_lock, K_FOREVER);
     }
     if (i == wamr_thread_pool.thread_count) {
         zmutex_unlock(&thread_pool_lock);
@@ -892,11 +934,11 @@ os_thread_create_with_prio(korp_tid *p_tid, thread_start_routine_t start,
         goto free_metadata;
     }
 
-    wamr_thread_pool_occupied[pool_index] = true;
-    tid = &wamr_thread_pool.threads[pool_index];
+    wamr_thread_pool_occupied[i] = true;
+    tid = &wamr_thread_pool.threads[i];
     stack = (k_thread_stack_t *)((char *)wamr_thread_pool.stacks
-                                 + pool_index * wamr_thread_pool.stack_stride);
-    thread_data->pool_index = pool_index;
+                                 + i * wamr_thread_pool.stack_stride);
+    thread_data->pool_index = i;
     thread_data->handle = thread_handle_alloc_locked();
     thread_data->tid = tid;
     thread_data_list_add_locked(thread_data);

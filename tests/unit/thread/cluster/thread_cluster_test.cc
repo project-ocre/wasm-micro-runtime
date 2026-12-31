@@ -158,3 +158,168 @@ TEST_F(ThreadClusterTest, TerminatesAnEndlessStartFunction)
     wasm_runtime_unregister_natives("env", symbols);
     sem_destroy(&endless_started);
 }
+
+/* In the threads of WASI, a program can know that a thread has ended while the
+   engine still removes it. Here, such a thread waits until something else
+   waits for it. */
+
+static bool has_own_clock;
+static uint64 now;
+static bool releases_ending_thread;
+static bool no_native_thread;
+static int waits;
+static int native_threads;
+static sem_t is_ending, can_end;
+
+extern "C" {
+uint64
+__real_os_time_get_boot_us(void);
+
+uint64
+__wrap_os_time_get_boot_us(void)
+{
+    return has_own_clock ? now : __real_os_time_get_boot_us();
+}
+
+int
+__real_os_cond_reltimedwait(korp_cond *cond, korp_mutex *mutex, uint64 time);
+
+int
+__wrap_os_cond_reltimedwait(korp_cond *cond, korp_mutex *mutex, uint64 time)
+{
+    if (!has_own_clock)
+        return __real_os_cond_reltimedwait(cond, mutex, time);
+
+    waits++;
+    if (!releases_ending_thread) {
+        now += time;
+        return ETIMEDOUT;
+    }
+    if (waits == 1)
+        sem_post(&can_end);
+    return __real_os_cond_reltimedwait(cond, mutex, time);
+}
+
+int
+__real_os_thread_create(korp_tid *tid, thread_start_routine_t start, void *arg,
+                        unsigned int stack_size);
+
+int
+__wrap_os_thread_create(korp_tid *tid, thread_start_routine_t start, void *arg,
+                        unsigned int stack_size)
+{
+    native_threads++;
+    if (no_native_thread && waits == 0)
+        return BHT_ERROR;
+    return __real_os_thread_create(tid, start, arg, stack_size);
+}
+}
+
+class EndingThreadTest : public ThreadClusterTest
+{
+  protected:
+    void SetUp() override
+    {
+        ThreadClusterTest::SetUp();
+        ASSERT_EQ(sem_init(&is_ending, 0, 0), 0);
+        ASSERT_EQ(sem_init(&can_end, 0, 0), 0);
+        exec_env = wasm_runtime_create_exec_env(instance, 8192);
+        ASSERT_NE(exec_env, nullptr);
+
+        now = 0;
+        waits = 0;
+        native_threads = 0;
+        releases_ending_thread = false;
+        no_native_thread = false;
+    }
+
+    void TearDown() override
+    {
+        has_own_clock = false;
+        sem_post(&can_end);
+        if (exec_env) {
+            wasm_cluster_wait_for_all_except_self(
+                wasm_exec_env_get_cluster(exec_env), exec_env);
+            wasm_runtime_destroy_exec_env(exec_env);
+        }
+        wasm_runtime_set_max_thread_num(CLUSTER_MAX_THREAD_NUM);
+        sem_destroy(&is_ending);
+        sem_destroy(&can_end);
+        ThreadClusterTest::TearDown();
+    }
+
+    static void *is_ending_routine(void *)
+    {
+        sem_post(&is_ending);
+        while (sem_wait(&can_end) != 0)
+            ;
+        return NULL;
+    }
+
+    static void *short_routine(void *) { return NULL; }
+
+    int create_thread(void *(*routine)(void *))
+    {
+        wasm_module_inst_t thread_instance =
+            wasm_runtime_instantiate(module, 8192, 0, error, sizeof(error));
+        EXPECT_NE(thread_instance, nullptr) << error;
+
+        int ret = wasm_cluster_create_thread(exec_env, thread_instance, false,
+                                             0, 0, routine, NULL);
+        if (ret != 0)
+            wasm_runtime_deinstantiate(thread_instance);
+        return ret;
+    }
+
+    void create_ending_thread()
+    {
+        ASSERT_EQ(create_thread(is_ending_routine), 0);
+        while (sem_wait(&is_ending) != 0)
+            ;
+        native_threads = 0;
+        has_own_clock = true;
+    }
+
+    wasm_exec_env_t exec_env = NULL;
+};
+
+TEST_F(EndingThreadTest, IsReplacedByANewOne)
+{
+    wasm_runtime_set_max_thread_num(1);
+    create_ending_thread();
+
+    releases_ending_thread = true;
+    EXPECT_EQ(create_thread(short_routine), 0);
+    EXPECT_GE(waits, 1);
+}
+
+/* The platform can have less threads than the cluster */
+TEST_F(EndingThreadTest, ReleasesTheThreadOfThePlatform)
+{
+    create_ending_thread();
+
+    no_native_thread = true;
+    releases_ending_thread = true;
+    EXPECT_EQ(create_thread(short_routine), 0);
+    EXPECT_EQ(native_threads, 2);
+}
+
+TEST_F(EndingThreadTest, IsNotWaitedForForever)
+{
+    wasm_runtime_set_max_thread_num(1);
+    create_ending_thread();
+
+    EXPECT_NE(create_thread(short_routine), 0);
+    EXPECT_GT(now, 0u);
+    EXPECT_LE(now, 1000000u);
+    EXPECT_EQ(native_threads, 0);
+}
+
+TEST_F(EndingThreadTest, IsNotExpectedWithoutOtherThreads)
+{
+    has_own_clock = true;
+    no_native_thread = true;
+    EXPECT_NE(create_thread(short_routine), 0);
+    EXPECT_EQ(waits, 0);
+    EXPECT_EQ(native_threads, 1);
+}

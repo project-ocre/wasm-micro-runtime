@@ -22,4 +22,9 @@ target_link_libraries(thread_cluster_test ${LLVM_AVAILABLE_LIBS} gtest_main -lm 
 # The test looks at the lock each time that something is removed from a list
 target_link_options(thread_cluster_test PRIVATE -Wl,--wrap=bh_list_remove)
 
+# and decides when another thread runs, and how long everything takes
+foreach(function os_thread_create os_cond_reltimedwait os_time_get_boot_us)
+  target_link_options(thread_cluster_test PRIVATE -Wl,--wrap=${function})
+endforeach()
+
 gtest_discover_tests(thread_cluster_test PROPERTIES TIMEOUT 60)

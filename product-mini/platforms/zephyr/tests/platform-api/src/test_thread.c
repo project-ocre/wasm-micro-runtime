@@ -1148,6 +1148,45 @@ WAMR_CONTEXT_TEST(platform_thread,
                   "detached running thread did not release its slot on exit");
 }
 
+/* The detached worker is still running when the new one needs its slot */
+WAMR_CONTEXT_TEST(platform_thread, test_create_waits_for_detached_worker)
+{
+    struct joined_reuse_state *workers = thread_fixture.joined_reuse;
+    korp_tid threads[WAMR_TEST_THREAD_COUNT];
+    korp_tid replacement;
+    int create_result;
+
+    memset(workers, 0, sizeof(thread_fixture.joined_reuse));
+    for (size_t i = 0; i < ARRAY_SIZE(threads); ++i) {
+        zassert_equal(os_thread_create(&threads[i], hold_replacement_generation,
+                                       &workers[i],
+                                       WAMR_TEST_THREAD_STACK_SIZE),
+                      BHT_OK, "thread creation failed at index %zu", i);
+        zassert_true(wait_for_atomic_count(&workers[i].ready, 1U),
+                     "thread did not start at index %zu", i);
+    }
+    zassert_equal(os_thread_detach(threads[0]), BHT_OK,
+                  "running-thread detach failed");
+    atomic_set(&workers[0].release, 1);
+    create_result = os_thread_create(&replacement, return_argument, NULL,
+                                     WAMR_TEST_THREAD_STACK_SIZE);
+
+    for (size_t i = 1; i < ARRAY_SIZE(threads); ++i) {
+        atomic_set(&workers[i].release, 1);
+        zassert_equal(os_thread_join(threads[i], NULL), BHT_OK,
+                      "thread join failed at index %zu", i);
+    }
+    zassert_equal(
+        k_thread_join(workers[0].native, K_MSEC(THREAD_READY_TIMEOUT_MS)), 0,
+        "detached thread did not exit");
+    if (create_result == BHT_OK) {
+        zassert_equal(os_thread_join(replacement, NULL), BHT_OK,
+                      "replacement join failed");
+    }
+    zassert_equal(create_result, BHT_OK,
+                  "creation did not wait for the detached worker");
+}
+
 WAMR_CONTEXT_TEST(platform_thread,
                   test_detach_after_exit_releases_slot_immediately)
 {
