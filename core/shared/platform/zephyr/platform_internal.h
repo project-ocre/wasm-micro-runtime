@@ -270,6 +270,7 @@ typedef struct zephyr_fs_desc {
     };
     struct k_mutex lock; // for the operations that use the position
     off_t position;      // the one of file is also moved by pread and pwrite
+    struct fs_dirent *entry; // the last one that os_readdir() returned
     bool is_append;      // each write goes to the end
     bool is_dir;
     bool used;

@@ -325,6 +325,10 @@ zephyr_fs_free_obj(struct zephyr_fs_desc *ptr)
     k_mutex_lock(&desc_array_mutex, K_FOREVER);
     BH_FREE(ptr->path);
     ptr->path = NULL;
+    if (ptr->entry != NULL) {
+        BH_FREE(ptr->entry);
+        ptr->entry = NULL;
+    }
     ptr->used = false;
     k_mutex_unlock(&desc_array_mutex);
 }
@@ -1494,6 +1498,15 @@ os_fdopendir(os_file_handle handle, os_dir_stream *dir_stream)
         return __WASI_ENOTDIR;
     }
 
+    /* The caller of os_readdir() uses the name after the call, so each stream
+     * needs its own place for it */
+    if (ptr->entry == NULL) {
+        ptr->entry = BH_MALLOC(sizeof(struct fs_dirent));
+        if (ptr->entry == NULL) {
+            return __WASI_ENOMEM;
+        }
+    }
+
     /* os_open_preopendir() has already opened the directory. littlefs does not
      * return the files that were created since then, so open it again. */
     int rc = fs_closedir(&ptr->dir);
@@ -1578,19 +1591,19 @@ __wasi_errno_t
 os_readdir(os_dir_stream dir_stream, __wasi_dirent_t *entry,
            const char **d_name)
 {
-    struct fs_dirent fs_entry;
     struct zephyr_fs_desc *ptr = NULL;
     GET_FILE_SYSTEM_DESCRIPTOR(dir_stream->fd, ptr);
     if (!ptr->is_dir) {
         return __WASI_ENOTDIR;
     }
 
-    int rc = fs_readdir(&ptr->dir, &fs_entry);
+    struct fs_dirent *fs_entry = ptr->entry;
+    int rc = fs_readdir(&ptr->dir, fs_entry);
     if (rc < 0) {
         return convert_errno(-rc);
     }
 
-    if (fs_entry.name[0] == '\0') {
+    if (fs_entry->name[0] == '\0') {
         // DSK: the caller expects the name buffer to be null
         // when we've reached the end of the directory.
         *d_name = NULL;
@@ -1604,16 +1617,12 @@ os_readdir(os_dir_stream dir_stream, __wasi_dirent_t *entry,
     // st_ino for the libc side of readdir to work correctly.
     entry->d_ino = 1 + ptr->dir_index;
 
-    entry->d_namlen = strlen(fs_entry.name);
-    entry->d_type = fs_entry.type == FS_DIR_ENTRY_DIR
+    entry->d_namlen = strlen(fs_entry->name);
+    entry->d_type = fs_entry->type == FS_DIR_ENTRY_DIR
                         ? __WASI_FILETYPE_DIRECTORY
                         : __WASI_FILETYPE_REGULAR_FILE;
 
-    // DSK: name exists in fs_entry and we need to return it
-    static char name_buf[MAX_FILE_NAME + 1];
-    strncpy(name_buf, fs_entry.name, MAX_FILE_NAME);
-    name_buf[MAX_FILE_NAME] = '\0';
-    *d_name = name_buf;
+    *d_name = fs_entry->name;
 
     return __WASI_ESUCCESS;
 }

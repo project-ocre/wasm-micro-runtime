@@ -322,6 +322,45 @@ ZTEST(wasi_file, test_list_does_not_lose_descriptors)
     }
 }
 
+/* The name has to stay until the caller has copied it */
+ZTEST(wasi_file, test_each_directory_has_its_own_names)
+{
+    static const char *const directories[] = { ROOT "/one", ROOT "/two" };
+    static const char *const files[] = { ROOT "/one/first",
+                                         ROOT "/two/second" };
+    os_dir_stream streams[2];
+    const char *names[2];
+
+    remove_files();
+    for (int i = 0; i < 2; i++) {
+        struct fs_file_t file;
+        os_file_handle handle;
+
+        zassert_ok(fs_mkdir(directories[i]));
+        fs_file_t_init(&file);
+        zassert_ok(fs_open(&file, files[i], FS_O_CREATE | FS_O_WRITE));
+        zassert_ok(fs_close(&file));
+        zassert_equal(os_open_preopendir(directories[i], &handle),
+                      __WASI_ESUCCESS);
+        zassert_equal(os_fdopendir(handle, &streams[i]), __WASI_ESUCCESS);
+    }
+
+    for (int i = 0; i < 2; i++) {
+        __wasi_dirent_t entry;
+
+        zassert_equal(os_readdir(streams[i], &entry, &names[i]),
+                      __WASI_ESUCCESS);
+    }
+    zassert_str_equal(names[0], "first");
+    zassert_str_equal(names[1], "second");
+
+    for (int i = 0; i < 2; i++) {
+        zassert_equal(os_closedir(streams[i]), __WASI_ESUCCESS);
+        zassert_ok(fs_unlink(files[i]));
+        zassert_ok(fs_unlink(directories[i]));
+    }
+}
+
 static int created;
 
 static void
