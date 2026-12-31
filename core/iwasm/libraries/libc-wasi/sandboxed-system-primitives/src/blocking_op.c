@@ -8,6 +8,23 @@
 #include "ssp_config.h"
 #include "blocking_op.h"
 #include "libc_errno.h"
+#include "wasm_runtime_common.h"
+
+/* For the operations that wait for something, and that a program can call again
+ * after EINTR. If wasm_runtime_interrupt() came after the last check of the
+ * caller, but before this, it did not wake up anybody. From now on, it does. */
+static bool
+begin_waiting_op(wasm_exec_env_t exec_env)
+{
+    if (!wasm_runtime_begin_blocking_op(exec_env)) {
+        return false;
+    }
+    if (wasm_runtime_is_interrupted(exec_env)) {
+        wasm_runtime_end_blocking_op(exec_env);
+        return false;
+    }
+    return true;
+}
 
 __wasi_errno_t
 blocking_op_close(wasm_exec_env_t exec_env, os_file_handle handle,
@@ -27,7 +44,7 @@ __wasi_errno_t
 blocking_op_readv(wasm_exec_env_t exec_env, os_file_handle handle,
                   const struct __wasi_iovec_t *iov, int iovcnt, size_t *nread)
 {
-    if (!wasm_runtime_begin_blocking_op(exec_env)) {
+    if (!begin_waiting_op(exec_env)) {
         return __WASI_EINTR;
     }
     __wasi_errno_t error = os_readv(handle, iov, iovcnt, nread);
@@ -40,7 +57,7 @@ blocking_op_preadv(wasm_exec_env_t exec_env, os_file_handle handle,
                    const struct __wasi_iovec_t *iov, int iovcnt,
                    __wasi_filesize_t offset, size_t *nread)
 {
-    if (!wasm_runtime_begin_blocking_op(exec_env)) {
+    if (!begin_waiting_op(exec_env)) {
         return __WASI_EINTR;
     }
     __wasi_errno_t ret = os_preadv(handle, iov, iovcnt, offset, nread);
@@ -79,7 +96,7 @@ blocking_op_socket_accept(wasm_exec_env_t exec_env, bh_socket_t server_sock,
                           bh_socket_t *sockp, void *addr,
                           unsigned int *addrlenp)
 {
-    if (!wasm_runtime_begin_blocking_op(exec_env)) {
+    if (!begin_waiting_op(exec_env)) {
         errno = EINTR;
         return -1;
     }
@@ -106,7 +123,7 @@ blocking_op_socket_recv_from(wasm_exec_env_t exec_env, bh_socket_t sock,
                              void *buf, unsigned int len, int flags,
                              bh_sockaddr_t *src_addr)
 {
-    if (!wasm_runtime_begin_blocking_op(exec_env)) {
+    if (!begin_waiting_op(exec_env)) {
         errno = EINTR;
         return -1;
     }
@@ -181,7 +198,7 @@ blocking_op_poll(wasm_exec_env_t exec_env, os_poll_file_handle *pfds,
                  os_nfds_t nfds, int timeout_ms, int *retp)
 {
     int ret;
-    if (!wasm_runtime_begin_blocking_op(exec_env)) {
+    if (!begin_waiting_op(exec_env)) {
         return __WASI_EINTR;
     }
     ret = os_poll(pfds, nfds, timeout_ms);

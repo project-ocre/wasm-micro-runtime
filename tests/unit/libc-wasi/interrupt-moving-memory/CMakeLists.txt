@@ -27,6 +27,10 @@ add_executable(libc_wasi_interrupt_moving_memory_test
 target_link_libraries(libc_wasi_interrupt_moving_memory_test
   gtest_main -lm -ldl -lpthread)
 
+# To interrupt a thread exactly before it starts to wait
+target_link_options(libc_wasi_interrupt_moving_memory_test PRIVATE
+  -Wl,--wrap=wasm_runtime_begin_blocking_op)
+
 wamr_unit_test_compile_wat_to_wasm(
   TARGET libc_wasi_interrupt_moving_memory_test
   SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/../interrupt/wasm-apps/interrupt.wat

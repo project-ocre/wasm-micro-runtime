@@ -19,6 +19,11 @@
 
 #include "wasm_export.h"
 #include "bh_read_file.h"
+#include "wasm_runtime_common.h"
+
+extern "C" {
+#include "blocking_op.h"
+}
 
 #if WASM_ENABLE_AOT != 0
 #define FIXTURE "interrupt.aot"
@@ -72,6 +77,22 @@ call_handler(wasm_exec_env_t exec_env, void *user_data)
 #endif
 }
 
+static bool interrupts_before_blocking;
+
+extern "C" bool
+__real_wasm_runtime_begin_blocking_op(wasm_exec_env_t exec_env);
+
+extern "C" bool
+__wrap_wasm_runtime_begin_blocking_op(wasm_exec_env_t exec_env)
+{
+    if (interrupts_before_blocking) {
+        interrupts_before_blocking = false;
+        EXPECT_TRUE(
+            wasm_runtime_interrupt(exec_env, call_handler, (void *)"handler"));
+    }
+    return __real_wasm_runtime_begin_blocking_op(exec_env);
+}
+
 class InterruptTest : public ::testing::Test
 {
   protected:
@@ -87,6 +108,8 @@ class InterruptTest : public ::testing::Test
         RuntimeInitArgs init_args;
         char error_buf[256] = { 0 };
         uint32_t size = 0;
+
+        interrupts_before_blocking = false;
 
         memset(&init_args, 0, sizeof(init_args));
         init_args.mem_alloc_type = Alloc_With_System_Allocator;
@@ -200,6 +223,69 @@ TEST_F(InterruptTest, before_waiting)
     ASSERT_TRUE(call("read", value));
     EXPECT_EQ(value, WASI_EINTR);
     EXPECT_EQ(get_signal(), SIGNAL);
+}
+
+/* The last check of the flag was before, and nobody wakes the thread up. There
+   is something to read, so that this does not wait forever if it fails. */
+TEST_F(InterruptTest, exactly_before_waiting)
+{
+    uint32_t value = 0;
+
+    ASSERT_EQ(write(input[1], "abcde", 5), 5);
+    interrupts_before_blocking = true;
+    ASSERT_TRUE(call("read", value));
+    ASSERT_EQ(value, WASI_EINTR);
+    EXPECT_EQ(get_signal(), SIGNAL);
+
+    ASSERT_TRUE(call("read", value));
+    EXPECT_EQ(value, WASI_ESUCCESS);
+}
+
+TEST_F(InterruptTest, exactly_before_writing)
+{
+    char text[6] = { 0 };
+    uint32_t value = 0;
+
+    interrupts_before_blocking = true;
+    ASSERT_TRUE(call("write", value));
+    EXPECT_EQ(value, WASI_ESUCCESS);
+    EXPECT_EQ(get_signal(), SIGNAL);
+    ASSERT_EQ(read(output[0], text, 5), 5);
+    EXPECT_STREQ(text, "hello");
+}
+
+/* All the operations that wait, without a module. There is nothing to wait for,
+   so without the interruption they fail with another error, or with none. */
+TEST_F(InterruptTest, exactly_before_each_operation)
+{
+    char buffer[1];
+    struct __wasi_iovec_t iov = { (uint8_t *)buffer, sizeof(buffer) };
+    size_t size;
+    bh_socket_t socket;
+    bh_sockaddr_t address;
+    os_poll_file_handle file = { input[0], POLLIN, 0 };
+    int count;
+
+    auto interrupt = [this] {
+        wasm_runtime_handle_interrupt(exec_env);
+        interrupts_before_blocking = true;
+        errno = 0;
+    };
+
+    interrupt();
+    EXPECT_EQ(blocking_op_readv(exec_env, -1, &iov, 1, &size), WASI_EINTR);
+    interrupt();
+    EXPECT_EQ(blocking_op_preadv(exec_env, -1, &iov, 1, 0, &size), WASI_EINTR);
+    interrupt();
+    EXPECT_EQ(blocking_op_poll(exec_env, &file, 1, 0, &count), WASI_EINTR);
+    interrupt();
+    EXPECT_EQ(blocking_op_socket_accept(exec_env, -1, &socket, NULL, NULL), -1);
+    EXPECT_EQ(errno, EINTR);
+    interrupt();
+    EXPECT_EQ(
+        blocking_op_socket_recv_from(exec_env, -1, buffer, 1, 0, &address), -1);
+    EXPECT_EQ(errno, EINTR);
+    wasm_runtime_handle_interrupt(exec_env);
 }
 
 TEST_F(InterruptTest, does_not_lose_output)
