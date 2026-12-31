@@ -286,7 +286,7 @@ wasm_runtime_atomic_wait(WASMModuleInstanceCommon *module, void *address,
 #if WASM_ENABLE_THREAD_MGR != 0
     WASMExecEnv *exec_env;
 #endif
-    uint64 timeout_left, timeout_wait, timeout_1sec;
+    uint64 timeout_us, timeout_wait, timeout_1sec, start, elapsed = 0;
     bool check_ret, is_timeout, no_wait;
 
     bh_assert(module->module_type == Wasm_Module_Bytecode
@@ -368,8 +368,9 @@ wasm_runtime_atomic_wait(WASMModuleInstanceCommon *module, void *address,
     }
 
     /* unit of timeout is nsec, convert it to usec */
-    timeout_left = (uint64)timeout / 1000;
+    timeout_us = (uint64)timeout / 1000;
     timeout_1sec = (uint64)1e6;
+    start = os_time_get_boot_us();
 
     while (1) {
         if (timeout < 0) {
@@ -387,11 +388,15 @@ wasm_runtime_atomic_wait(WASMModuleInstanceCommon *module, void *address,
             }
         }
         else {
-            timeout_wait =
-                timeout_left < timeout_1sec ? timeout_left : timeout_1sec;
+            timeout_wait = timeout_us - elapsed;
+            if (timeout_wait > timeout_1sec)
+                timeout_wait = timeout_1sec;
             os_cond_reltimedwait(&wait_node->wait_cond, lock, timeout_wait);
+            /* Not only timeout_wait more: this thread can have been stopped for
+               longer, or have been woken up earlier */
+            elapsed = os_time_get_boot_us() - start;
             if (wait_node->status == S_NOTIFIED /* notified by atomic.notify */
-                || timeout_left <= timeout_wait /* time out */
+                || elapsed >= timeout_us        /* time out */
 #if WASM_ENABLE_THREAD_MGR != 0
                 /* terminated by other thread */
                 || wasm_cluster_is_thread_terminated(exec_env)
@@ -399,7 +404,6 @@ wasm_runtime_atomic_wait(WASMModuleInstanceCommon *module, void *address,
             ) {
                 break;
             }
-            timeout_left -= timeout_wait;
         }
     }
 

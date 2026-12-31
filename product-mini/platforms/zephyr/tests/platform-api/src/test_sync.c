@@ -771,6 +771,31 @@ WAMR_CONTEXT_TEST(platform_sync, test_condition_timed_wait_returns)
 #endif
 }
 
+/* A timeout of less than 1 ms must not become no timeout */
+WAMR_CONTEXT_TEST(platform_sync, test_condition_timed_wait_rounds_up)
+{
+    uint64 start_us;
+    uint64 elapsed_us;
+
+    zassert_equal(os_mutex_init(&sync_results.condition_mutex), BHT_OK,
+                  "mutex init failed");
+    zassert_equal(os_cond_init(&sync_results.condition_cond), BHT_OK,
+                  "condition init failed");
+    zassert_equal(os_mutex_lock(&sync_results.condition_mutex), BHT_OK,
+                  "mutex lock failed");
+    start_us = os_time_get_boot_us();
+    os_cond_reltimedwait(&sync_results.condition_cond,
+                         &sync_results.condition_mutex, 500U);
+    elapsed_us = os_time_get_boot_us() - start_us;
+    zassert_equal(os_mutex_unlock(&sync_results.condition_mutex), BHT_OK,
+                  "mutex unlock failed");
+    zassert_equal(os_cond_destroy(&sync_results.condition_cond), BHT_OK,
+                  "condition destroy failed");
+    zassert_equal(os_mutex_destroy(&sync_results.condition_mutex), BHT_OK,
+                  "mutex destroy failed");
+    zassert_true(elapsed_us >= 500U, "timed wait returned too early");
+}
+
 WAMR_CONTEXT_TEST_F(platform_sync, test_mutex_is_reusable)
 {
     int init_result = os_mutex_init(&test_mutex);

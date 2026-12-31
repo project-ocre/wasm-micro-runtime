@@ -2329,7 +2329,9 @@ wasmtime_ssp_poll_oneoff(wasm_exec_env_t exec_env, struct fd_table *curfds,
         timeout = 0;
     }
     else if (clock_subscription != NULL) {
-        __wasi_timestamp_t ts = clock_subscription->u.u.clock.timeout / 1000000;
+        // Round up, so that the time is over when poll() returns.
+        __wasi_timestamp_t ns = clock_subscription->u.u.clock.timeout;
+        __wasi_timestamp_t ts = ns / 1000000 + (ns % 1000000 != 0);
         timeout = ts > INT_MAX ? -1 : (int)ts;
     }
     else {

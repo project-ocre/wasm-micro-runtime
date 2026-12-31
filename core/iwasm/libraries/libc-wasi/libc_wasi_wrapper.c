@@ -1094,6 +1094,7 @@ execute_interruptible_poll_oneoff(struct fd_table *curfds,
     }
 
     wasi_errno_t err;
+    const uint64 start = os_time_get_boot_us();
     __wasi_timestamp_t elapsed = 0;
     bool all_outs_are_type_clock;
     uint32 i;
@@ -1120,14 +1121,15 @@ execute_interruptible_poll_oneoff(struct fd_table *curfds,
 
     timeout = get_timeout_for_poll_oneoff(in_copy, (uint32)nsubscriptions);
 
-    while (timeout == (__wasi_timestamp_t)-1 || elapsed <= timeout) {
+    do {
         /* update timeout for clock subscription events */
         update_clock_subscription_data(
             in_copy, (uint32)nsubscriptions,
             min_uint64(time_quant, timeout - elapsed));
         err = wasmtime_ssp_poll_oneoff(exec_env, curfds, in_copy, out,
                                        nsubscriptions, nevents);
-        elapsed += time_quant;
+        /* Not only a part more: this thread can have been stopped for longer */
+        elapsed = (os_time_get_boot_us() - start) * 1000;
 
         if (err) {
             wasm_runtime_free(in_copy);
@@ -1141,7 +1143,8 @@ execute_interruptible_poll_oneoff(struct fd_table *curfds,
         else if (*nevents > 0) {
             all_outs_are_type_clock = true;
             for (i = 0; i < *nevents; i++) {
-                if (out[i].type != __WASI_EVENTTYPE_CLOCK) {
+                if (out[i].type != __WASI_EVENTTYPE_CLOCK
+                    || out[i].error != __WASI_ESUCCESS) {
                     all_outs_are_type_clock = false;
                     break;
                 }
@@ -1154,11 +1157,11 @@ execute_interruptible_poll_oneoff(struct fd_table *curfds,
         }
 
         /* Nothing has happened yet, except for a part of the timeout */
-        if (elapsed <= timeout && wasm_runtime_is_interrupted(exec_env)) {
+        if (elapsed < timeout && wasm_runtime_is_interrupted(exec_env)) {
             wasm_runtime_free(in_copy);
             return __WASI_EINTR;
         }
-    }
+    } while (elapsed < timeout);
 
     wasm_runtime_free(in_copy);
     return __WASI_ESUCCESS;

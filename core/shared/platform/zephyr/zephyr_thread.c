@@ -1552,7 +1552,9 @@ os_cond_reltimedwait(korp_cond *cond, korp_mutex *mutex, uint64 useconds)
     if (useconds == BHT_WAIT_FOREVER) {
         return os_cond_wait(cond, mutex);
     }
-    mills_64 = useconds / 1000U;
+    /* Round up. The callers wait again for the rest, and without a pause this
+       would never end if the time does not go on. */
+    mills_64 = useconds / 1000U + (useconds % 1000U != 0);
     if (mills_64 < (uint64)INT32_MAX) {
         mills = (int32)mills_64;
     }
