@@ -105,9 +105,10 @@ typedef struct WASMSharedHeap {
     uint64 size;
     uint64 start_off_mem64;
     uint64 start_off_mem32;
-    /* The number of wasm apps it attached to, for a shared heap chain, only the
-     * list head need to maintain the valid attached_count */
-    uint8 attached_count;
+    /* The number of instances it is attached to, also the ones of the threads.
+     * For a shared heap chain, only the list head need to maintain the valid
+     * attached_count */
+    uint32 attached_count;
 } WASMSharedHeap;
 
 struct WASMMemoryInstance {

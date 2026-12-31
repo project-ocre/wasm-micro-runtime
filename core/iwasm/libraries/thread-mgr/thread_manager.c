@@ -495,6 +495,22 @@ wasm_clusters_search_exec_env(WASMModuleInstanceCommon *module_inst)
     return NULL;
 }
 
+#if WASM_ENABLE_SHARED_HEAP != 0
+/* The instance of a new thread has to use the same shared heap as the others.
+   The caller must hold cluster->lock until the thread is in the cluster, so
+   that it does not miss wasm_cluster_attach_shared_heap(). The heap is detached
+   when the instance is removed. */
+static bool
+inherit_shared_heap(WASMModuleInstanceCommon *new_module_inst,
+                    WASMModuleInstanceCommon *module_inst)
+{
+    WASMSharedHeap *heap = wasm_runtime_get_shared_heap(module_inst);
+
+    return !heap || wasm_runtime_get_shared_heap(new_module_inst) == heap
+           || wasm_runtime_attach_shared_heap_internal(new_module_inst, heap);
+}
+#endif
+
 WASMExecEnv *
 wasm_cluster_spawn_exec_env(WASMExecEnv *exec_env)
 {
@@ -539,6 +555,12 @@ wasm_cluster_spawn_exec_env(WASMExecEnv *exec_env)
     if (cluster->has_exception || cluster->processing) {
         goto fail2;
     }
+
+#if WASM_ENABLE_SHARED_HEAP != 0
+    if (!inherit_shared_heap(new_module_inst, module_inst)) {
+        goto fail2;
+    }
+#endif
 
 #if WASM_ENABLE_INTERP != 0
     if (module_inst->module_type == Wasm_Module_Bytecode) {
@@ -758,6 +780,12 @@ retry:
     if (cluster->has_exception || cluster->processing) {
         goto fail1;
     }
+
+#if WASM_ENABLE_SHARED_HEAP != 0
+    if (!inherit_shared_heap(module_inst, get_module_inst(exec_env))) {
+        goto fail1;
+    }
+#endif
 
     new_exec_env =
         wasm_exec_env_create_internal(module_inst, exec_env->wasm_stack_size);
