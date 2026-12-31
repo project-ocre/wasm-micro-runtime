@@ -368,6 +368,26 @@ test_signal_forward_to_plain_handler(void **state)
     assert_int_equal(r_recovered, 1);
 }
 
+static void
+body_fault_twice(void)
+{
+    fault_and_recover();
+    fault_and_recover();
+}
+
+/* The previous handler did not return to signal_callback the first time */
+static void
+test_signal_forward_again_after_longjmp(void **state)
+{
+    (void)state;
+    reset_results();
+    assert_int_equal(
+        run_in_main(body_fault_twice, test_handler_return, PREV_SIGINFO), 0);
+
+    assert_int_equal(handler_called, 2);
+    assert_int_equal(prev_called, 2);
+}
+
 #if !defined(__SANITIZE_ADDRESS__)
 static void
 body_stack_overflow(void)
@@ -521,6 +541,66 @@ test_signal_forward_in_second_thread(void **state)
     status = fault_in_second_thread(child_raise_sigbus, prev_exit);
     assert_true(WIFEXITED(status));
     assert_int_equal(WEXITSTATUS(status), PREV_EXIT_CODE);
+}
+
+static struct sigaction chained_act;
+static int chained_called;
+
+/* What a crash reporter does: it calls the handler that was there before */
+static void
+chaining_handler(int sig, siginfo_t *info, void *uc)
+{
+    if (++chained_called > 1)
+        _exit(PREV_EXIT_CODE);
+    chained_act.sa_sigaction(sig, info, uc);
+}
+
+/*
+ * The host installs its handler after the first thread has installed
+ * signal_callback, so the second thread installs signal_callback again, with
+ * the handler of the host as the previous one.
+ */
+static void
+test_signal_forward_to_handler_that_calls_back(void **state)
+{
+    static const int signals[] = { SIGSEGV, SIGBUS };
+    static void *(*const faults[])(void *) = { child_null_write,
+                                               child_raise_sigbus };
+
+    (void)state;
+    for (int i = 0; i < 2; i++) {
+        struct sigaction act;
+        korp_tid tid;
+        pid_t pid;
+        int status = 0;
+
+        fflush(stdout);
+        fflush(stderr);
+
+        pid = fork();
+        assert_true(pid >= 0);
+        if (pid == 0) {
+            alarm(10);
+
+            memset(&act, 0, sizeof(act));
+            act.sa_handler = SIG_DFL;
+            sigemptyset(&act.sa_mask);
+            sigaction(signals[i], &act, NULL);
+            if (os_thread_signal_init(NULL) != 0)
+                _exit(0);
+
+            act.sa_sigaction = chaining_handler;
+            act.sa_flags = SA_SIGINFO | SA_ONSTACK;
+            sigaction(signals[i], &act, &chained_act);
+            if (os_thread_create(&tid, faults[i], NULL, 256 * 1024) == BHT_OK)
+                os_thread_join(tid, NULL);
+            _exit(0); /* not reached */
+        }
+
+        assert_int_equal(waitpid(pid, &status, 0), pid);
+        assert_true(WIFSIGNALED(status));
+        assert_int_equal(WTERMSIG(status), SIGABRT);
+    }
 }
 
 static void

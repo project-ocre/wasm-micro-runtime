@@ -607,6 +607,11 @@ static struct sigaction prev_sig_act_SIGBUS;
 /* The signal actions belong to the process, and each thread initializes them */
 static pthread_mutex_t sig_act_lock = PTHREAD_MUTEX_INITIALIZER;
 
+/* The signal that signal_callback() is forwarding in this thread, and where its
+   stack frame is. If the handler leaves with longjmp(), they are not reset. */
+static os_thread_local_attribute siginfo_t *forwarded_sig_info;
+static os_thread_local_attribute uintptr_t forwarded_frame;
+
 /*
  * ASAN is not designed to work with custom stack unwind or other low-level
  * things. Ignore a function that does some low-level magic. (e.g. walking
@@ -620,22 +625,36 @@ signal_callback(int sig_num, siginfo_t *sig_info, void *sig_ucontext)
 {
     void *sig_addr = sig_info->si_addr;
     struct sigaction *prev_sig_act = NULL;
+    uintptr_t frame = (uintptr_t)&prev_sig_act;
+    bool is_forwarded;
 
     mask_signals(SIG_BLOCK);
 
+    /* If the host installed its handler after signal_callback, and this handler
+       calls the previous one, they would call each other forever. A new signal
+       can have the same address for sig_info, but then its frame is not below
+       the one of the last signal. */
+    is_forwarded = sig_info == forwarded_sig_info && frame < forwarded_frame;
+
     /* Try to handle signal with the registered signal handler */
-    if (signal_handler && (sig_num == SIGSEGV || sig_num == SIGBUS)) {
+    if (!is_forwarded && signal_handler
+        && (sig_num == SIGSEGV || sig_num == SIGBUS)) {
         signal_handler(sig_addr);
     }
 
-    if (sig_num == SIGSEGV)
+    if (is_forwarded)
+        prev_sig_act = NULL;
+    else if (sig_num == SIGSEGV)
         prev_sig_act = &prev_sig_act_SIGSEGV;
     else if (sig_num == SIGBUS)
         prev_sig_act = &prev_sig_act_SIGBUS;
 
     /* Forward the signal to next handler if found */
     if (prev_sig_act && (prev_sig_act->sa_flags & SA_SIGINFO)) {
+        forwarded_sig_info = sig_info;
+        forwarded_frame = frame;
         prev_sig_act->sa_sigaction(sig_num, sig_info, sig_ucontext);
+        forwarded_sig_info = NULL;
     }
     else if (prev_sig_act
              && prev_sig_act->sa_handler

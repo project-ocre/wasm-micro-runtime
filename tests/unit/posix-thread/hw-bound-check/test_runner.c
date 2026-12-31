@@ -48,12 +48,14 @@ main(void)
         cmocka_unit_test(test_signal_handler_inherited_by_child),
         cmocka_unit_test(test_signal_forward_to_sigaction),
         cmocka_unit_test(test_signal_forward_to_plain_handler),
+        cmocka_unit_test(test_signal_forward_again_after_longjmp),
 #if !defined(__SANITIZE_ADDRESS__)
         cmocka_unit_test(test_stack_guard_overflow),
 #endif
         cmocka_unit_test(test_signal_unhandled_aborts),
         cmocka_unit_test(test_signal_unhandled_in_second_thread_aborts),
         cmocka_unit_test(test_signal_forward_in_second_thread),
+        cmocka_unit_test(test_signal_forward_to_handler_that_calls_back),
         cmocka_unit_test(test_sigreturn_smoke),
     };
 
