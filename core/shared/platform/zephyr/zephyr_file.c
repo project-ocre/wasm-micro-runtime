@@ -795,6 +795,15 @@ os_close(os_file_handle handle, bool is_stdio)
     return __WASI_ESUCCESS;
 }
 
+/* A program can shorten a file, and then its position is behind the end. This
+   is allowed, but some file systems, such as FAT, do not seek there. */
+static bool
+is_behind_end(struct zephyr_fs_desc *ptr, off_t position)
+{
+    return fs_seek(&ptr->file, 0, FS_SEEK_END) == 0
+           && fs_tell(&ptr->file) < position;
+}
+
 /* Read into each buffer from `position`, and move it. The caller must hold
    ptr->lock. */
 static __wasi_errno_t
@@ -806,6 +815,10 @@ read_buffers(struct zephyr_fs_desc *ptr, const struct __wasi_iovec_t *iov,
     int rc;
 
     rc = fs_seek(&ptr->file, *position, FS_SEEK_SET);
+    if (rc < 0 && is_behind_end(ptr, *position)) {
+        *nread = 0;
+        return __WASI_ESUCCESS;
+    }
     if (rc < 0) {
         return convert_errno(-rc);
     }
@@ -848,6 +861,13 @@ write_buffers(struct zephyr_fs_desc *ptr, const struct __wasi_ciovec_t *iov,
 
     rc = ptr->is_append ? fs_seek(&ptr->file, 0, FS_SEEK_END)
                         : fs_seek(&ptr->file, *position, FS_SEEK_SET);
+    if (rc < 0 && !ptr->is_append && is_behind_end(ptr, *position)) {
+        /* What is between the end and the position is 0 */
+        rc = fs_truncate(&ptr->file, *position);
+        if (rc == 0) {
+            rc = fs_seek(&ptr->file, *position, FS_SEEK_SET);
+        }
+    }
     if (rc < 0) {
         return convert_errno(-rc);
     }
@@ -1394,9 +1414,16 @@ os_lseek(os_file_handle handle, __wasi_filedelta_t offset,
     }
 
     k_mutex_lock(&ptr->lock, K_FOREVER);
-    int rc = fs_seek(&ptr->file, ptr->position, FS_SEEK_SET);
-    if (rc >= 0) {
-        rc = fs_seek(&ptr->file, (off_t)offset, zwhence);
+    off_t target = (off_t)offset;
+    int rc = -EINVAL;
+
+    // Another thread can have moved the position of fs_seek()
+    if (whence == __WASI_WHENCE_CUR) {
+        zwhence = FS_SEEK_SET;
+    }
+    if (whence != __WASI_WHENCE_CUR
+        || !__builtin_add_overflow(ptr->position, target, &target)) {
+        rc = fs_seek(&ptr->file, target, zwhence);
     }
     if (rc < 0) {
         k_mutex_unlock(&ptr->lock);
